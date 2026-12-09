@@ -1,0 +1,149 @@
+"""Только завершённые московские дни. Белый список входов модели."""
+from contextlib import closing, contextmanager
+from pathlib import Path
+import sqlite3
+import tempfile
+
+import numpy as np
+import pandas as pd
+
+
+@contextmanager
+def source(path):
+    uri = Path(path).resolve().as_uri() + "?mode=ro"
+    with closing(sqlite3.connect(uri, uri=True, timeout=20)) as db:
+        db.execute("PRAGMA query_only=1")
+        yield db
+
+
+@contextmanager
+def snapshot(path, folder):
+    with tempfile.TemporaryDirectory(dir=folder) as tmp:
+        file = Path(tmp) / "snapshot.db"
+        with source(path) as db, closing(sqlite3.connect(file)) as copy:
+            db.backup(copy, pages=512, sleep=.1)
+        with source(file) as db:
+            yield db
+
+
+KEY = ["shop", "sku"]
+DAY = KEY + ["day"]
+CATS = ["shop", "sku", "group_key", "category", "color_index_eod"]
+MART = """idx_ozon_value_eod color_index_eod ozon_actions stock_available stock_clusters
+ads_expense drr_total position_category hits_view conv_tocart shop_review_avg local_index""".split()
+BASE = CATS + ["price", "delta", "ratio", "age", "weekday", "cancel", "premium",
+               "bank", "lag", "recent", "curve"] + [x for x in MART if x not in CATS]
+
+ORDERS = """
+WITH lines AS (
+ SELECT i.shop, i.sku, i.date_msk day, i.quantity q, i.price p, i.customer_price c,
+ h.is_premium premium, h.is_ozon_bank bank,
+ (coalesce(i.status,'') LIKE 'cancelled%' OR
+  coalesce(h.status,'') LIKE 'cancelled%') cancelled
+ FROM hist_posting_item i LEFT JOIN hist_posting h
+ USING(shop,scheme,posting_number)
+ WHERE i.scheme='FBO' AND i.quantity>0 AND i.sku IS NOT NULL AND i.date_msk<?
+), eligible AS (
+ SELECT *, CASE WHEN NOT cancelled AND p>0 AND c IS NOT NULL AND c>=0 THEN q ELSE 0 END w
+ FROM lines
+)
+SELECT shop,sku,day,sum(w) units,
+ sum(w*100.0*(p-c)/p)/sum(w) target,
+ 1.0*sum(p*q) FILTER(WHERE NOT cancelled AND p>0)/
+ sum(q) FILTER(WHERE NOT cancelled AND p>0) price,
+ 1.0*sum(q*cancelled)/sum(q) cancel,
+ 1.0*sum(q*premium)/sum(q) FILTER(WHERE premium IS NOT NULL) premium,
+ 1.0*sum(q*bank)/sum(q) FILTER(WHERE bank IS NOT NULL) bank
+FROM eligible GROUP BY shop,sku,day
+"""
+
+
+def frame(db, today, forecast=False):
+    def read(sql):
+        return pd.read_sql_query(sql, db, params=[str(today)] if "?" in sql else [])
+
+    x = read(ORDERS)
+    if x.empty or not x.units.sum():
+        raise ValueError("Нет завершённых заказов FBO с ценой покупателя")
+    x.day = pd.to_datetime(x.day)
+    if forecast:
+        future = x.drop_duplicates(KEY, keep="last")[KEY]
+        x = pd.concat([x] + [future.assign(day=pd.Timestamp(today)+pd.Timedelta(days=i))
+                             for i in range(2)], ignore_index=True)
+    x = x.merge(read("""SELECT g.shop,g.sku,g.group_key,b.start_date,b.first_price,
+                     coalesce(b.category,cast(p.type_id as text)) category
+                     FROM sku_groups g LEFT JOIN discount_batch b USING(shop,group_key)
+                     LEFT JOIN (SELECT shop,sku,max(type_id) type_id FROM dim_product
+                                GROUP BY shop,sku) p USING(shop,sku)"""), how="left", on=KEY)
+    x = x.sort_values(DAY).reset_index(drop=True)
+    x["age"] = (x.day-pd.to_datetime(x.start_date)).dt.days
+    x.loc[x.age < 0, "age"] = np.nan
+    x["weekday"] = x.day.dt.dayofweek
+    x["ratio"] = x.price / x.first_price.where(x.first_price > 0)
+    x.loc[x.age.isna(), "ratio"] = np.nan
+    prev = x.groupby(KEY).price.ffill().groupby([x.shop,x.sku]).shift()
+    x["delta"] = 100*(x.price/prev-1)
+    if forecast:
+        mask = x.day >= pd.Timestamp(today)
+        x.loc[mask, "price"] = prev[mask]
+        x.loc[mask, "delta"] = 0
+        x.loc[mask & x.age.notna(), "ratio"] = (x.price/x.first_price.where(x.first_price>0))
+    lag = x[DAY+["target"]].rename(columns={"target":"lag"})
+    lag.day += pd.Timedelta(days=1)
+    x = x.merge(lag, on=DAY, how="left")
+    daily = x.assign(total=x.target*x.units).groupby(["day","shop"])[["total","units"]].sum()
+    recent = daily.reset_index().set_index("day").groupby("shop")[["total","units"]].rolling(
+        "28D", closed="left").sum()
+    x = x.merge((recent.total/recent.units).rename("recent").reset_index(), how="left", on=["shop","day"])
+    mart = read("SELECT shop,sku,date_msk day,"+",".join(MART)+" FROM mart_daily_sku WHERE date_msk<?")
+    mart["day"] = pd.to_datetime(mart.day) + pd.Timedelta(days=1)
+    x = x.merge(mart, on=DAY, how="left")
+    for col in MART:
+        if col not in CATS:
+            x[col] = pd.to_numeric(x[col], errors="coerce")
+    curve = read("""SELECT shop,day_n age,date_msk day,ozon_disc_median value,units
+                    FROM discount_curve WHERE level='group' AND date_msk<? AND day_n>=0
+                    AND units>0 AND ozon_disc_median IS NOT NULL""")
+    curve["day"] = pd.to_datetime(curve.day)
+    x["curve"] = np.nan
+    # Накопительная медиана по партиям с тем же возрастом, строго до дня строки.
+    from bisect import insort
+    look = x.groupby(["shop","age"]).groups
+    for key, group in curve.groupby(["shop","age"]):
+        if key not in look:
+            continue
+        rows = iter(group.sort_values("day")[["day","value","units"]].itertuples(index=False))
+        row, past = next(rows, None), []
+        for day, ids in x.loc[look[key]].groupby("day").groups.items():
+            while row and row.day < day:
+                insort(past, (row.value, row.units))
+                row = next(rows, None)
+            if past:
+                total = sum(w for _,w in past)
+                acc = 0
+                for val,w in past:
+                    acc += w
+                    if 2*acc > total:
+                        x.loc[ids,"curve"] = val
+                        break
+    events = read("SELECT shop,sku,group_key,scope,type,date_msk day FROM events WHERE date_msk<?")
+    events.day = pd.to_datetime(events.day)
+    x = x.sort_values("day").reset_index(drop=True)
+    cols = BASE.copy()
+    for typ, sub in events.groupby("type"):
+        col = "event_"+typ
+        x[col] = np.nan
+        cols.append(col)
+        for scope, keys in [("shop",["shop"]),("group",["shop","group_key"]),("sku",KEY)]:
+            e = sub[sub.scope==scope].dropna(subset=keys)
+            if e.empty:
+                continue
+            e = e[keys+["day"]].rename(columns={"day":"last"}).sort_values("last")
+            for k in keys:
+                e[k] = e[k].astype(x[k].dtype)
+            last = pd.merge_asof(x[keys+["day"]], e, by=keys, left_on="day",
+                                 right_on="last", allow_exact_matches=False)["last"]
+            x[col] = np.fmin(x[col], (x.day-last).dt.days)
+    for c in CATS:
+        x[c] = x[c].astype("string").astype("category")
+    return x, cols

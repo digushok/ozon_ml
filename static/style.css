@@ -1,0 +1,12 @@
+*{box-sizing:border-box}body{margin:0;background:#f5f6fa;color:#171d2c;font:15px/1.5 "Segoe UI",system-ui,sans-serif}
+.wrap{max-width:1080px;margin:auto;padding:18px}header,article{background:white;border-bottom:1px solid #e7e9f0}
+header .wrap,.row,nav{display:flex;align-items:center;gap:10px;flex-wrap:wrap}header .wrap{padding-block:12px}
+strong{font-size:19px}b{color:#08755e}nav{margin-left:auto;gap:4px}.row{justify-content:space-between}
+button,select,input{font:inherit;color:inherit;background:#f0f3f8;border:1px solid transparent;border-radius:10px;padding:10px 14px;max-width:100%}
+button,select{cursor:pointer}nav button{background:white}button:hover,.on{background:#def5ee;color:#086c56}
+.primary,.primary:hover{background:#087960;color:white}button:disabled{opacity:.6}small{color:#58647b;font-size:13px}
+article,.notice{border-radius:16px;margin:14px 0;padding:20px;box-shadow:0 2px 6px #12204207}
+h1,h2,p{margin:0 0 8px}h1{font-size:25px}h2{font-size:18px}.notice{background:#fff0cb;color:#76430c}
+label{display:block;margin:14px 0}input{display:block;width:min(100%,440px);margin-top:4px}#error{color:#b33724}
+.entry{padding:12px 0;border-top:1px solid #e7e9f0;overflow-wrap:anywhere}
+@media(max-width:620px){nav{margin:0;width:100%;justify-content:space-between}.wrap,article{padding:13px}button{padding:10px;font-size:14px}}
