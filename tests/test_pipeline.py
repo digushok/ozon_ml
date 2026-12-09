@@ -65,6 +65,27 @@ class TestPipeline(unittest.TestCase):
         self.assertTrue(pd.isna(y[0]))
         self.assertEqual(list(y[1:]),[25,15])
 
+    def test_batch_day_zero_and_first_sale(self):
+        import pandas as pd
+        with closing(sqlite3.connect(self.path)) as db:
+            db.execute("UPDATE discount_batch SET start_date='2026-09-25',first_sale_date='2026-09-20' WHERE shop='М1' AND group_key='Флешки 1'")
+            db.commit()
+            x,cols = features.frame(db,self.today)
+        self.assertIn("since_first",cols)
+        rows = x[(x.shop=="М1")&(x.group_key=="Флешки 1")].set_index("day")
+        self.assertEqual(rows.loc[pd.Timestamp("2026-09-25"),"age"].iloc[0],0)
+        self.assertTrue(rows.loc[pd.Timestamp("2026-09-24"),"age"].isna().all())
+        self.assertEqual(rows.loc[pd.Timestamp("2026-09-24"),"since_first"].iloc[0],4)
+
+    def test_curve_by_category_and_window(self):
+        import pandas as pd
+        x = pd.DataFrame(dict(shop=["A"]*3,batch_category=["карты","флешки",None],age=[1]*3,
+                              day=pd.to_datetime(["2026-06-01"]*3)))
+        lines = pd.DataFrame(dict(shop=["A"]*3,batch_category=["карты","флешки","карты"],age=[1]*3,
+            day=["2026-05-30","2026-05-30","2025-12-01"],paid=[60,40,90],units=[1,1,50]))
+        y = features.historical_curve(x,lines)
+        self.assertEqual(list(y),[40,60,60])
+
     def test_competitor_prices(self):
         import pandas as pd
         snap = pd.DataFrame(dict(shop=["A"]*3+["B"],sku=[1]*4,

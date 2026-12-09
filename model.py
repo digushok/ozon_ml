@@ -9,6 +9,9 @@ CREATE TABLE IF NOT EXISTS ml_metrics(
  run_id INTEGER PRIMARY KEY, mae REAL, curve REAL, lag REAL, gain REAL, preliminary INTEGER,
  days INTEGER, batches INTEGER, history INTEGER, test_from TEXT, test_to TEXT,
  units INTEGER, curve_coverage REAL, lag_coverage REAL);
+CREATE TABLE IF NOT EXISTS ml_segments(
+ run_id INTEGER, seq INTEGER, segment TEXT, units INTEGER, mae REAL, curve REAL, lag REAL, bias REAL,
+ PRIMARY KEY(run_id,seq));
 CREATE TABLE IF NOT EXISTS ml_importance(
  run_id INTEGER, shop TEXT, grp TEXT, feature TEXT, magnitude REAL, direction TEXT,
  PRIMARY KEY(run_id,shop,grp,feature));
@@ -36,8 +39,39 @@ def mean(a,w):
     return float(np.average(a,weights=w))
 
 
+# Признаки уровня магазина: одинаковы у всех товаров магазина в один день.
+SHOPWIDE = ("recent","shop_review_avg")
+
+
+def segments(te,pred,fallback):
+    """Точность по срезам проверки. Срезы по факту дня только для оценки, не для признаков."""
+    daily = te.assign(total=te.target*te.units).groupby(["shop","day"],observed=True)[["total","units"]].sum()
+    spike = (daily.total/daily.units).rename("shop_day")
+    shop_day = te[["shop","day"]].merge(spike.reset_index(),how="left",on=["shop","day"]).shop_day.to_numpy()
+    out = [("Все дни",np.ones(len(te),bool)),
+           ("День партии 0–3",(te.age<=3).to_numpy()),
+           ("День партии 4–7",te.age.between(4,7).to_numpy()),
+           ("День партии 8 и больше",(te.age>=8).to_numpy()),
+           ("Без дня партии",te.age.isna().to_numpy()),
+           ("Всплеск скидки магазина (+5 п. п. к 28 дням)",(shop_day>=te.recent.to_numpy()+5)),
+           ("Без всплеска",~(shop_day>=te.recent.to_numpy()+5)),
+           ("Хвост: цена ниже 70% первой продажи",(te.ratio<.7).to_numpy())]
+    rows = []
+    for name,m in out:
+        if not m.any():
+            continue
+        w,y = te.units[m],te.target[m]
+        rows.append((name,int(w.sum()),mean(np.abs(pred[m]-y),w),mean(np.abs(te.curve[m].fillna(fallback[m])-y),w),
+                     mean(np.abs(te.lag[m].fillna(fallback[m])-y),w),mean(pred[m]-y,w)))
+    return rows
+
+
 def train(db,x,cols,run,today,cfg):
     db.executescript(SCHEMA)
+    have = {r[1] for r in db.execute("PRAGMA table_info(ml_metrics)")}
+    for name in ("bias","no_lag","no_shop"):
+        if name not in have:
+            db.execute("ALTER TABLE ml_metrics ADD COLUMN "+name+" REAL")
     end = pd.Timestamp(today)
     cutoff = end-pd.Timedelta(days=28)
     valid = x[x.target.notna() & (x.day<end)]
@@ -59,10 +93,21 @@ def train(db,x,cols,run,today,cfg):
     days = int(valid.day.nunique())
     flag = int(days<cfg["days"] or gain<cfg["gain"] or best==0 or score>=best)
     batches = len(te.dropna(subset=["age","group_key"])[["shop","group_key"]].drop_duplicates())
-    db.execute("INSERT INTO ml_metrics VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+    # Проверка: сколько точности дают «Скидка вчера» и признаки уровня магазина.
+    def without(drop):
+        keep = [c for c in cols if c not in drop]
+        return mae(fit(tr,keep).predict(te[keep]))
+    no_lag = without({"lag"})
+    no_shop = without({c for c in cols if c in SHOPWIDE or c.startswith("effect_")})
+    db.execute("""INSERT INTO ml_metrics(run_id,mae,curve,lag,gain,preliminary,days,batches,history,
+               test_from,test_to,units,curve_coverage,lag_coverage,bias,no_lag,no_shop)
+               VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                (run,score,curve,lag,gain,flag,int(te.day.nunique()),batches,days,
                 str(cutoff.date()),str((end-pd.Timedelta(days=1)).date()),int(w.sum()),
-                mean(te.curve.notna(),w)*100,mean(te.lag.notna(),w)*100))
+                mean(te.curve.notna(),w)*100,mean(te.lag.notna(),w)*100,mean(pred-te.target,w),no_lag,no_shop))
+    db.executemany("INSERT INTO ml_segments VALUES(?,?,?,?,?,?,?,?)",
+                   [(run,i,*r) for i,r in enumerate(segments(te,pred,fallback))])
+    te["pred"] = pred
     sh = contributions(model,te,cols)
     for shop, shop_rows in te.groupby("shop",observed=True):
         groups = shop_rows.groupby("group_key",observed=True)
@@ -93,4 +138,6 @@ def importance(part,sh,cols):
 def results(db,run):
     metrics = dict(db.execute("SELECT * FROM ml_metrics WHERE run_id=?",(run,)).fetchone())
     items = [dict(r) for r in db.execute("SELECT * FROM ml_importance WHERE run_id=? ORDER BY magnitude DESC",(run,))]
-    return dict(metrics=metrics,items=items)
+    parts = [dict(r) for r in db.execute("SELECT * FROM ml_segments WHERE run_id=? ORDER BY seq",(run,))] \
+        if db.execute("SELECT 1 FROM sqlite_master WHERE name='ml_segments'").fetchone() else []
+    return dict(metrics=metrics,items=items,segments=parts)

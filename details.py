@@ -40,8 +40,18 @@ def display(v):
     return f"{v:.4g}" if isinstance(v,(float,np.floating)) else str(v)
 
 
-def intervals(vals,effect,target,units):
-    """Интервалы по рангам для числа, до 12 значений для категории. vals без пропусков."""
+def intervals(values,effect,target,units):
+    """Интервалы по рангам для числа, до 12 значений для категории и отдельно «нет данных»."""
+    out = ranked(values.dropna(),effect,target,units)
+    missing = values.index[values.isna()]
+    if len(missing):
+        w = units.loc[missing]
+        out.append(dict(seq=len(out),label="нет данных",effect=mean(effect.loc[missing],w),
+                        discount=mean(target.loc[missing],w),units=int(w.sum()),missing=1))
+    return out
+
+
+def ranked(vals,effect,target,units):
     if vals.empty:
         return []
     cat = isinstance(vals.dtype,pd.CategoricalDtype)
@@ -71,7 +81,7 @@ def dependence(db,run,te,sh):
                 WHERE run_id=? AND shop=? AND grp=? ORDER BY magnitude DESC""",
                 (run,shop,group)).fetchall()
             for (c,) in factors:
-                for b in intervals(part[c].dropna(),sh[c],part.target,part.units):
+                for b in intervals(part[c],sh[c],part.target,part.units):
                     db.execute("INSERT INTO ml_dependence VALUES(?,?,?,?,?,?,?,?,?)",
                         (run,shop,group,c,b["seq"],b["label"],b["effect"],b["discount"],b["units"]))
 
@@ -80,11 +90,15 @@ def points(db,run,te,sh):
     """Строки проверки со значениями и вкладами: из них считаются любые выборки."""
     cols = list(sh.columns)
     vals = te[cols].astype(object).where(te[cols].notna(),None)
-    db.executemany("INSERT INTO ml_points VALUES(?,?,?,?,?,?,?,?,?)",
+    if "pred" not in {r[1] for r in db.execute("PRAGMA table_info(ml_points)")}:
+        db.execute("ALTER TABLE ml_points ADD COLUMN pred REAL")
+    pred = te["pred"] if "pred" in te else pd.Series(np.nan,index=te.index)
+    db.executemany("""INSERT INTO ml_points(run_id,shop,sku,grp,day,units,target,x,shap,pred)
+        VALUES(?,?,?,?,?,?,?,?,?,?)""",
         [(run,str(s),str(k),"" if pd.isna(g) else str(g),str(d.date()),float(u),float(t),
-          json.dumps(xv,ensure_ascii=False,default=float),json.dumps(sv))
-         for s,k,g,d,u,t,xv,sv in zip(te.shop,te.sku,te.group_key,te.day,te.units,te.target,
-                                      vals.to_dict("records"),sh.round(5).to_dict("records"))])
+          json.dumps(xv,ensure_ascii=False,default=float),json.dumps(sv),None if pd.isna(f) else float(f))
+         for s,k,g,d,u,t,xv,sv,f in zip(te.shop,te.sku,te.group_key,te.day,te.units,te.target,
+                                        vals.to_dict("records"),sh.round(5).to_dict("records"),pred)])
     # Храним строки только последних удачных расчётов демо и своих данных.
     db.execute("""DELETE FROM ml_points WHERE run_id<>? AND run_id NOT IN
         (SELECT coalesce(max(id),-1) FROM ml_runs WHERE status='ok' AND source='demo'
@@ -107,9 +121,11 @@ def load_points(db,run,shop):
     with CACHE_LOCK:
         if key in CACHE:
             return CACHE[key]
-    rows = db.execute("""SELECT sku,grp,day,units,target,x,shap FROM ml_points
+    rows = db.execute("""SELECT sku,grp,day,units,target,pred,x,shap FROM ml_points
         WHERE run_id=? AND shop=? ORDER BY day,sku""",(run,shop)).fetchall()
-    base = pd.DataFrame([r[:5] for r in rows],columns=["sku","grp","day","units","target"])
+    base = pd.DataFrame([r[:6] for r in rows],columns=["sku","grp","day","units","target","pred"])
+    base["pred"] = pd.to_numeric(base.pred,errors="coerce")
+    rows = [r[:5]+r[6:] for r in rows]
     x = pd.DataFrame([json.loads(r[5]) for r in rows])
     sh = pd.DataFrame([json.loads(r[6]) for r in rows],columns=x.columns).fillna(0.)
     for c in x:
@@ -120,6 +136,12 @@ def load_points(db,run,shop):
             CACHE.clear()
         CACHE[key] = value
     return value
+
+
+def coverage(part):
+    """Доля штук с известным значением признака, %."""
+    w = part.units.sum()
+    return {c:float(100*part.units[part[c].notna()].sum()/w) if w else 0. for c in part if c!="units"}
 
 
 def choose(base,groups,skus):
@@ -135,9 +157,12 @@ def analyze(db,run,shop,groups,skus,feature=None):
         return dict(items=[],bins=[],feature=feature,units=0,rows=0)
     part = x[m].assign(units=base.units[m])
     items = importance(part,sh[m],list(sh.columns))
+    fill = coverage(part)
+    for i in items:
+        i["filled"] = fill[i["feature"]]
     names = [i["feature"] for i in items]
     feature = feature if feature in names else (names[0] if names else None)
-    bins = intervals(part[feature].dropna(),sh[feature],base.target,base.units) if feature else []
+    bins = intervals(part[feature],sh[feature],base.target,base.units) if feature else []
     return dict(items=items,bins=bins,feature=feature,units=int(base.units[m].sum()),rows=int(m.sum()))
 
 
@@ -146,7 +171,7 @@ def number(v):
 
 
 def report(db,run,shop,groups,skus,features,labels,separate=True,together=True,demo=False,title=""):
-    """CSV для Excel: важность и интервалы по каждому объекту и по всем вместе, прогноз по товарам."""
+    """CSV для Excel: точность, заполненность, важность, интервалы и дни по каждому объекту, прогноз."""
     base,x,sh = load_points(db,run,shop)
     titles = {r[0]:r[1:] for r in db.execute("SELECT sku,offer_id,name FROM ml_names WHERE run_id=? AND shop=?",
                                              (run,shop))}
@@ -162,23 +187,52 @@ def report(db,run,shop,groups,skus,features,labels,separate=True,together=True,d
     out = io.StringIO()
     w = csv.writer(out,delimiter=";",lineterminator="\r\n")
     w.writerow([title])
+    m = db.execute("SELECT * FROM ml_metrics WHERE run_id=?",(run,)).fetchone()
+    if m:
+        keys = m.keys()
+        w.writerow(["Проверка "+m["test_from"]+" — "+m["test_to"]+" (все магазины), ошибка в п. п., меньше — лучше"])
+        w.writerow(["Модель",number(m["mae"]),"Как вчера",number(m["lag"]),"По дню партии",number(m["curve"]),
+                    "Выигрыш, %",number(m["gain"])]+
+                   (["Смещение модели",number(m["bias"]),"Модель без «Скидки вчера»",number(m["no_lag"]),
+                     "Модель без признаков магазина",number(m["no_shop"])] if "no_lag" in keys else []))
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='ml_segments'").fetchone():
+        w.writerow([])
+        w.writerow(["Точность по срезам (все магазины)","Штук","Ошибка модели, п. п.","Как вчера, п. п.",
+                    "По дню партии, п. п.","Смещение модели, п. п."])
+        for r in db.execute("SELECT * FROM ml_segments WHERE run_id=? ORDER BY seq",(run,)):
+            w.writerow([r["segment"],r["units"],number(r["mae"]),number(r["lag"]),number(r["curve"]),number(r["bias"])])
     w.writerow([])
     w.writerow(["Раздел","Магазин","Объект","Группа","Товар","Фактор","Важность, п. п.","Направление",
-                "Интервал или дата","Штук","Влияние, п. п.","Скидка, %"])
+                "Интервал или дата","Штук","Влияние, п. п.","Скидка, %","Оценка модели, %","Как вчера, %",
+                "Заполнено, %","Главные вклады"])
     for kind,grp,sku,m in objects:
         if not m.any():
             w.writerow(["Нет продаж в проверке",shop,kind,grp,sku])
             continue
         part = x[m].assign(units=base.units[m])
+        rows = base[m]
         items = {i["feature"]:i for i in importance(part,sh[m],list(sh.columns))}
+        fill = coverage(part)
         chosen = [f for f in features if f in sh.columns] or list(items)[:10]
         for f in chosen:
             i = items.get(f,dict(magnitude=0.,direction=""))
             name = labels.get(f,f)
-            w.writerow(["Важность",shop,kind,grp,sku,name,number(i["magnitude"]),i["direction"]])
-            for b in intervals(part[f].dropna(),sh[f],base.target,base.units):
+            w.writerow(["Важность",shop,kind,grp,sku,name,number(i["magnitude"]),i["direction"],
+                        "","","","","","",number(fill.get(f,0.))])
+            for b in intervals(part[f],sh[f],base.target,base.units):
                 w.writerow(["Интервалы",shop,kind,grp,sku,name,"","",b["label"],b["units"],
                             number(b["effect"]),number(b["discount"])])
+        lag = pd.to_numeric(part["lag"],errors="coerce") if "lag" in part else pd.Series(np.nan,index=part.index)
+        for day,idx in rows.groupby("day").groups.items():
+            u = rows.units.loc[idx]
+            contrib = (sh.loc[idx].mul(u,axis=0).sum()/u.sum())
+            top = contrib.reindex(contrib.abs().sort_values(ascending=False).index[:3])
+            have = lag.loc[idx].notna()
+            w.writerow(["По датам",shop,kind,grp,sku,"","","",day,int(u.sum()),"",
+                        number(mean(rows.target.loc[idx],u)),
+                        number(mean(rows.pred.loc[idx],u)) if rows.pred.loc[idx].notna().all() else "",
+                        number(mean(lag.loc[idx][have],u[have])) if have.any() else "","",
+                        ", ".join(labels.get(k,k)+" "+("+" if v>0 else "")+number(float(v)) for k,v in top.items())])
     table = "demo_predictions" if demo else "ml_predictions"
     rows = db.execute("SELECT p.sku,p.grp,date_msk,discount_pct FROM "+table+""" JOIN ml_products p
         USING(run_id,shop,sku) WHERE run_id=? AND shop=? ORDER BY p.sku,date_msk""",(run,shop)).fetchall()
