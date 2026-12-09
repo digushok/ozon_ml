@@ -54,8 +54,12 @@ class DetailsTest(unittest.TestCase):
                     stored = db.execute("""SELECT feature,magnitude FROM ml_importance WHERE run_id=1
                         AND shop='М1' AND grp=? ORDER BY magnitude DESC""",(grp,)).fetchall()
                     got = details.analyze(db,1,"М1",[grp] if grp else [],[])
-                    self.assertEqual([i["feature"] for i in got["items"]],[r[0] for r in stored])
-                    for i,r in zip(got["items"],stored):
+                    used = [i for i in got["items"] if i["magnitude"]>0]
+                    self.assertEqual([i["feature"] for i in used],[r[0] for r in stored])
+                    self.assertEqual({i["feature"] for i in got["items"]},
+                                     set(json.loads(db.execute("SELECT x FROM ml_points LIMIT 1").fetchone()[0])))
+                    self.assertTrue(all(i["direction"]==details.UNUSED for i in got["items"][len(used):]))
+                    for i,r in zip(used,stored):
                         self.assertAlmostEqual(i["magnitude"],r[1],places=4)
                     bins = db.execute("""SELECT label,units FROM ml_dependence WHERE run_id=1 AND shop='М1'
                         AND grp=? AND feature=? ORDER BY seq""",(grp,got["feature"])).fetchall()

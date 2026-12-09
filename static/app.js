@@ -138,7 +138,8 @@ async function refresh(){
   current=r
   const n=ui.groups.length+ui.skus.length
   $('scope').textContent=(n?'Выбранные группы и товары':'Весь магазин '+ui.shop)+' · '+fmt(r.units)+' шт. за период проверки · средний вклад по модулю, п. п.'
-  $('bars').innerHTML=r.items.slice(0,10).map(i=>'<div class="factor"><div class="row"><span>'+esc(label(i.feature))+' <small>'+esc(i.direction)+(i.filled<99.5?' · заполнено '+fmt(i.filled)+'%':'')+'</small></span><b>'+fmt(i.magnitude)+'</b></div><div class="track"><div style="width:'+100*i.magnitude/r.items[0].magnitude+'%"></div></div></div>').join('')||'Нет продаж в выбранном за период проверки'
+  const used=r.items.filter(i=>i.magnitude>0),unused=r.items.filter(i=>!(i.magnitude>0))
+  $('bars').innerHTML=used.slice(0,10).map(i=>'<div class="factor"><div class="row"><span>'+esc(label(i.feature))+' <small>'+esc(i.direction)+(i.filled<99.5?' · заполнено '+fmt(i.filled)+'%':'')+'</small></span><b>'+fmt(i.magnitude)+'</b></div><div class="track"><div style="width:'+100*i.magnitude/used[0].magnitude+'%"></div></div></div>').join('')+(unused.length?'<details><summary>Не используются моделью: '+unused.length+'</summary><small>'+unused.map(i=>esc(label(i.feature))+' — заполнено '+fmt(i.filled)+'%').join(' · ')+'</small><p><small>Модель не нашла в этих факторах ничего, чего нет в остальных, или значения пустые и не меняются.</small></p></details>':'')||'Нет продаж в выбранном за период проверки'
   renderDetails(r)
  }catch(e){if(mine===token)$('scope').textContent=e.message}
 }
@@ -170,7 +171,7 @@ function renderDetails(r){
   $('fNone').onclick=()=>{ui.report=[];remember();drawFeatures()}
   $('download').onclick=downloadReport
  }
- $('feature').innerHTML=r.items.map(i=>'<option value="'+esc(i.feature)+'">'+esc(label(i.feature))+'</option>').join('')
+ $('feature').innerHTML=r.items.map(i=>'<option value="'+esc(i.feature)+'">'+esc(label(i.feature))+(i.magnitude>0?'':' — не используется')+'</option>').join('')
  if(r.feature)$('feature').value=r.feature
  drawChart(r)
  $('sku').innerHTML=options(skus.map(k=>k))
