@@ -31,7 +31,7 @@ DAY = KEY + ["day"]
 CATS = ["shop", "sku", "group_key", "category", "color_index_eod"]
 MART = """idx_ozon_value_eod idx_external_value_eod color_index_eod ozon_actions stock_available stock_clusters
 ads_expense drr_total position_category hits_view conv_tocart shop_review_avg local_index
-content_rating""".split()
+content_rating product_rating product_reviews product_reviews_new""".split()
 BASE = CATS + ["price", "delta", "ratio", "age", "since_first", "weekday", "cancel", "premium",
                "bank", "lag", "recent", "curve"] + [x for x in MART if x not in CATS] + \
        ["comp_ozon_gap", "comp_external_gap", "comp_ozon_change", "comp_external_change"]
@@ -114,7 +114,10 @@ def frame(db, today, forecast=False):
     recent = daily.reset_index().set_index("day").groupby("shop")[["total","units"]].rolling(
         "28D", closed="left").sum()
     x = x.merge((recent.total/recent.units).rename("recent").reset_index(), how="left", on=["shop","day"])
-    mart = read("SELECT shop,sku,date_msk day,"+",".join(MART)+" FROM mart_daily_sku WHERE date_msk<?")
+    # Колонки витрины добавляются по версиям Статистики: отсутствующие остаются пустыми.
+    have = {r[1] for r in db.execute("PRAGMA table_info(mart_daily_sku)")}
+    mart = read("SELECT shop,sku,date_msk day,"+",".join(c if c in have else "NULL "+c for c in MART)+
+                " FROM mart_daily_sku WHERE date_msk<?")
     mart["day"] = pd.to_datetime(mart.day) + pd.Timedelta(days=1)
     x = x.merge(mart, on=DAY, how="left")
     for col in MART:
