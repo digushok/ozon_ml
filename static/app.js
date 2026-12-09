@@ -12,13 +12,15 @@ const fmt=x=>Number(x).toLocaleString('ru',{maximumFractionDigits:2})
 const names={shop:'Магазин',sku:'Товар',group_key:'Группа',category:'Категория',color_index_eod:'Цвет индекса',price:'Последняя известная цена, ₽',delta:'Изменение цены, %',ratio:'Цена к первой продаже',age:'День партии',since_first:'Дней с первой продажи',weekday:'День недели (пн = 0)',cancel:'Доля отмен ранее',premium:'Доля Premium ранее',bank:'Доля карт Ozon ранее',lag:'Скидка вчера, %',recent:'Скидка магазина за 28 дней',curve:'Скидка по возрасту партии',idx_ozon_value_eod:'Индекс цены',idx_external_value_eod:'Индекс к другим площадкам',comp_ozon_gap:'Цена к мин. конкуренту на Ozon, %',comp_external_gap:'Цена к мин. конкуренту на других площадках, %',comp_ozon_change:'Мин. цена конкурента на Ozon за сутки, %',comp_external_change:'Мин. цена конкурента на других площадках за сутки, %',ozon_actions:'Акции',stock_available:'Остаток, шт.',stock_clusters:'Кластеры с остатком',ads_expense:'Реклама, ₽',drr_total:'ДРР',position_category:'Позиция',hits_view:'Показы',conv_tocart:'Конверсия',shop_review_avg:'Рейтинг магазина',content_rating:'Контент-рейтинг карточки',product_rating:'Оценка товара',product_reviews:'Отзывов на товар',product_reviews_new:'Новых отзывов за день',local_index:'Локальность',before_action:'До старта акции (1 = да)',presale_days:'Дней продаж до акции',action_days:'Дней подряд в акции',boost:'Буст акции, %',action_share:'Доля продаж по акции ранее',multi:'Доля заказов из нескольких товаров ранее',month_day:'День месяца',curve_jump:'Скачок кривой партии за сутки, п. п.',lag_gap:'Скидка вчера минус кривая вчера, п. п.',old_ratio:'Цена к зачёркнутой',min_ratio:'Цена к минимальной',ads_expense_cpc:'Реклама за клики, ₽',ads_expense_cpo:'Реклама за заказы, ₽',auto_action_enabled_eod:'Автоакции включены',curve_prev:'Кривая партии вчера'}
 const events={seller_price:'смены цены',buyer_price:'смены цены покупателя',action_in:'входа в акцию',action_out:'выхода из акции',auto_action:'автоакции',price_index:'изменения индекса',cluster_in:'появления в кластере',cluster_out:'ухода из кластера',stock_low:'низкого остатка',ad_campaign:'смены кампании',ad_bid:'смены ставки',card_fail:'сбоя карточки',returns_unchecked:'непроверенных возвратов',cluster_refused:'отказа кластера',clearance:'распродажи',price_reason:'ручной смены цены',other:'ручного события'}
 const label=k=>names[k]||(k.startsWith('effect_')?'Прошлый эффект после ':'Дней после ')+(events[k.split('_').slice(1).join('_')]||k.split('_').slice(1).join('_'))
+const shopName=s=>data?.shops?.[s]||s
+const shopOptions=xs=>[...new Set(xs)].map(x=>'<option value="'+esc(x)+'">'+esc(shopName(x))+'</option>').join('')
 const options=(xs,title)=>[...new Set(xs)].map(x=>'<option value="'+esc(x)+'">'+esc(x||title)+'</option>').join('')
 function report(d){
  if(!d.last){$('result').innerHTML='<article><h2>Первый расчёт</h2>Нажмите «Обучить сейчас» или «Демо», чтобы посмотреть пример на вымышленных заказах.</article>';return}
  const m=d.metrics
  $('result').innerHTML=(m.preliminary||demo||d.stale?'<div class="notice"><strong>Предварительно — решения не принимать</strong><br>'+(demo?'Демо на вымышленных заказах. ':'')+(d.stale?'Расчёт устарел. ':'')+'Дней с продажами — '+m.history+', нужно '+d.config.days+'. Выигрыш — '+fmt(m.gain)+'%, нужно '+d.config.gain+'%.</div>':'')+
  '<p>Модель показывает связи, а не причины. Расчёт от '+esc(d.last.started.slice(0,10))+'.</p>'+
- '<article><div class="row"><h2>Что важнее всего</h2><div class="row"><select aria-label="Магазин" id="shop">'+options(d.catalog.map(i=>i.shop))+'</select><button id="pick" aria-expanded="false"></button></div></div>'+
+ '<article><div class="row"><h2>Что важнее всего</h2><div class="row"><select aria-label="Магазин" id="shop">'+shopOptions(d.catalog.map(i=>i.shop))+'</select><button id="pick" aria-expanded="false"></button></div></div>'+
  '<div id="panel" class="panel" hidden><input id="find" type="search" placeholder="Найти группу, SKU, артикул или название" aria-label="Поиск"><div id="list" class="list"></div><div class="row"><button id="clearSel">Сбросить выбор</button><button id="closeSel" class="primary">Готово</button></div></div>'+
  '<div id="chips" class="chips"></div><p><small id="scope"></small></p><div id="bars"></div></article><div id="details"></div>'+
  '<article><h2>Точность · все магазины</h2><small>'+m.test_from+' — '+m.test_to+' · '+m.days+' дн. с продажами · '+m.batches+' партий · '+fmt(m.units)+' шт.</small><div class="cards">'+
@@ -140,7 +142,7 @@ async function refresh(){
   if(mine!==token)return
   current=r
   const n=ui.groups.length+ui.skus.length
-  $('scope').textContent=(n?'Выбранные группы и товары':'Весь магазин '+ui.shop)+' · '+fmt(r.units)+' шт. за период проверки · средний вклад по модулю, п. п.'
+  $('scope').textContent=(n?'Выбранные группы и товары':'Весь магазин «'+shopName(ui.shop)+'»')+' · '+fmt(r.units)+' шт. за период проверки · средний вклад по модулю, п. п.'
   const used=r.items.filter(i=>i.magnitude>0),unused=r.items.filter(i=>!(i.magnitude>0))
   $('bars').innerHTML=used.slice(0,10).map(i=>'<div class="factor"><div class="row"><span>'+esc(label(i.feature))+' <small>'+esc(i.direction)+(i.filled<99.5?' · заполнено '+fmt(i.filled)+'%':'')+'</small></span><b>'+fmt(i.magnitude)+'</b></div><div class="track"><div style="width:'+100*i.magnitude/used[0].magnitude+'%"></div></div></div>').join('')+(unused.length?'<details><summary>Не используются моделью: '+unused.length+'</summary><small>'+unused.map(i=>esc(label(i.feature))+' — заполнено '+fmt(i.filled)+'%').join(' · ')+'</small><p><small>Модель не нашла в этих факторах ничего, чего нет в остальных, или значения пустые и не меняются.</small></p></details>':'')||'Нет продаж в выбранном за период проверки'
   renderDetails(r)
@@ -219,7 +221,7 @@ async function downloadReport(){
   const a=document.createElement('a')
   a.href=URL.createObjectURL(await r.blob())
   const lat={А:'A',В:'B',Е:'E',К:'K',М:'M',Н:'H',О:'O',Р:'P',С:'C',Т:'T',Х:'X'}
-  a.download='ozon_ml_'+[...ui.shop].map(c=>/[\w-]/.test(c)?c:lat[c.toUpperCase()]||'_').join('')+'_'+data.last.started.slice(0,10)+'.csv'
+  a.download='ozon_ml_'+[...shopName(ui.shop)].map(c=>/[\w-]/.test(c)?c:lat[c.toUpperCase()]||'_').join('')+'_'+data.last.started.slice(0,10)+'.csv'
   document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),1000)
   $('dlstate').textContent=''
  }catch(e){$('dlstate').textContent=e.message}

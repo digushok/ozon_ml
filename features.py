@@ -8,6 +8,15 @@ import numpy as np
 import pandas as pd
 
 
+def shop_names(src):
+    """Название магазина по внутреннему ключу из dim_shop Статистики. Без таблицы — ключ как есть."""
+    try:
+        return {str(s):str(n).strip() for s,n in src.execute("SELECT shop,name FROM dim_shop")
+                if n and str(n).strip()}
+    except Exception:
+        return {}
+
+
 @contextmanager
 def source(path):
     uri = Path(path).resolve().as_uri() + "?mode=ro"
