@@ -86,6 +86,13 @@ class TestPipeline(unittest.TestCase):
         y = features.historical_curve(x,lines)
         self.assertEqual(list(y),[40,60,60])
 
+    def test_old_mart_without_rating(self):
+        with closing(sqlite3.connect(self.path)) as db:
+            db.execute("ALTER TABLE mart_daily_sku DROP COLUMN product_rating")
+            x,cols = features.frame(db,self.today)
+        self.assertIn("product_rating",cols)
+        self.assertTrue(x.product_rating.isna().all())
+
     def test_competitor_prices(self):
         import pandas as pd
         snap = pd.DataFrame(dict(shop=["A"]*3+["B"],sku=[1]*4,

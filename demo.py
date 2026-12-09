@@ -251,6 +251,9 @@ CREATE TABLE mart_daily_sku(
   "ozon_actions" INTEGER,
   "action_price_min" REAL,
   "content_rating" REAL,
+  "product_rating" REAL,
+  "product_reviews" INTEGER,
+  "product_reviews_new" INTEGER,
   "shop_localization" REAL,
   "shop_review_avg" REAL,
   "shop_price_green" REAL,
@@ -371,8 +374,10 @@ def generate(db, today, days=154):
                               quantity,price,customer_price) VALUES(?,?,'FBO','delivered',?,?,?,?,?)""",
                            (*key,sku,day,q,price,price*(1-discount/100)))
                 db.execute("""INSERT INTO mart_daily_sku(shop,sku,date_msk,stock_available,ads_expense,
-                             color_index_eod,ozon_actions,content_rating) VALUES(?,?,?,?,?,?,?,?)""",
-                           (shop,sku,day,150-i,rng.randint(0,200),"GREEN",i%2,60+(sku%4)*10))
+                             color_index_eod,ozon_actions,content_rating,product_rating,product_reviews,
+                             product_reviews_new) VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
+                           (shop,sku,day,150-i,rng.randint(0,200),"GREEN",i%2,60+(sku%4)*10,
+                            None if i<5 else 4.2+(sku%5)/10,i//5,int(i%5==0 and i>0)))
                 for hour,share in ((9,rival.uniform(.85,1.1)),(21,rival.uniform(.85,1.1))):
                     db.execute("""INSERT INTO snap_price(shop,slot,snapshot_at,date_msk,sku,price,
                                   marketing_seller_price,idx_ozon_min_price,idx_external_min_price)
