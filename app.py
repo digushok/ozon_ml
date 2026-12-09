@@ -14,7 +14,7 @@ from version import VERSION
 
 ROOT = Path(__file__).resolve().parent
 DATA = Path(os.getenv("DATA_DIR", ROOT/"data"))
-DEFAULT = dict(path="/ozon_data/ozon.db", at="08:00", days=90, gain=10)
+DEFAULT = dict(path="/ozon_data/ozon.db", at="08:00", fallback="12:00", days=90, gain=10)
 LOCK = threading.Lock()
 MSK = timezone(timedelta(hours=3))
 STATUS = "Ожидание расписания"
@@ -40,11 +40,15 @@ def init():
           source TEXT, status TEXT, error TEXT, rows INTEGER, features INTEGER, path TEXT, version TEXT);
         UPDATE ml_runs SET status='error',error='Запуск прерван' WHERE status='running';
         """)
+        fields = {r[1] for r in db.execute("PRAGMA table_info(ml_runs)")}
+        for name,kind in [("warning","TEXT"),("peak_mib","REAL"),("top10","TEXT")]:
+            if name not in fields:
+                db.execute(f"ALTER TABLE ml_runs ADD COLUMN {name} {kind}")
 
 
 def config(db):
     row = db.execute("SELECT value FROM settings WHERE id=1").fetchone()
-    return json.loads(row[0]) if row else DEFAULT.copy()
+    return {**DEFAULT, **(json.loads(row[0]) if row else {})}
 
 
 def worker(run):
@@ -73,9 +77,17 @@ def process(db,src,run,today,cfg):
     details.dependence(db,run,te,sh)
     details.explain(db,run,today,te,sh)
     is_demo = db.execute("SELECT source FROM ml_runs WHERE id=?",(run,)).fetchone()[0]=="demo"
+    if db.execute("SELECT warning FROM ml_runs WHERE id=?",(run,)).fetchone()[0]:
+        db.execute("UPDATE ml_metrics SET preliminary=1 WHERE run_id=?",(run,))
     details.forecast(db,x,cols,run,today,is_demo)
-    db.execute("UPDATE ml_runs SET rows=?,features=?,status='ok' WHERE id=?",
-               (int(x.target.count()),len(cols),run))
+    importance = sh.abs().mul(te.units,axis=0).sum()/te.units.sum()
+    top = json.dumps(importance.nlargest(10).to_dict(),ensure_ascii=False)
+    peak = None
+    if sys.platform.startswith("linux"):
+        import resource
+        peak = round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss/1024,1)
+    db.execute("UPDATE ml_runs SET rows=?,features=?,top10=?,peak_mib=?,status='ok' WHERE id=?",
+               (int(x.target.count()),len(cols),top,peak,run))
 
 
 def execute(run):
@@ -83,11 +95,11 @@ def execute(run):
     error = None
     try:
         job = subprocess.run([sys.executable,str(ROOT/"app.py"),str(run)],
-                             capture_output=True,timeout=300,encoding="utf-8",errors="replace")
+                             capture_output=True,timeout=900,encoding="utf-8",errors="replace")
         if job.returncode:
             error = job.stderr.strip().splitlines()[-1][:400] if job.stderr.strip() else "Процесс остановлен. Проверьте память."
     except subprocess.TimeoutExpired:
-        error = "Расчёт занял больше пяти минут"
+        error = "Расчёт превысил 15 минут. Дождитесь окончания других задач на сервере и нажмите «Обучить сейчас»."
     except Exception as exc:
         error = str(exc)
     finally:
@@ -100,26 +112,31 @@ def execute(run):
             LOCK.release()
 
 
-def start(kind):
+def start(kind, warning=None):
     if not LOCK.acquire(False):
         raise ValueError("Расчёт уже идёт")
     try:
         with local() as db:
-            run = db.execute("""INSERT INTO ml_runs(started,source,status,path,version)
-                 VALUES(?,?,'running',?,?)""",(now().isoformat(timespec="seconds"),kind,
-                 config(db)["path"] if kind!="demo" else "",VERSION)).lastrowid
+            run = db.execute("""INSERT INTO ml_runs(started,source,status,path,version,warning)
+                 VALUES(?,?,'running',?,?,?)""",(now().isoformat(timespec="seconds"),kind,
+                 config(db)["path"] if kind!="demo" else "",VERSION,warning)).lastrowid
         threading.Thread(target=execute,args=(run,),daemon=True).start()
     except Exception:
         LOCK.release()
         raise
 
 
-def ready(src, day):
+def collection(src, day):
     shops = {r[0] for r in src.execute("SELECT DISTINCT shop FROM sku_groups")}
     done = {r[0] for r in src.execute("""SELECT s.shop FROM snapshot_slots s JOIN runs r USING(run_id)
         WHERE s.kind='daily' AND substr(s.slot,1,10)=? AND s.status IN ('ok','partial')
         AND r.status IN ('ok','partial') AND date(r.finished_at,'+3 hours')=?""",(day,day))}
-    return bool(done) and shops <= done
+    return done, sorted(shops-done)
+
+
+def ready(src, day):
+    done, missing = collection(src,day)
+    return bool(done) and not missing
 
 
 def tick():
@@ -129,16 +146,19 @@ def tick():
         cfg = config(db)
         if t.strftime("%H:%M") < cfg["at"]:
             return "Следующая проверка в "+cfg["at"]+" МСК"
-        if db.execute("""SELECT 1 FROM ml_runs WHERE substr(started,1,10)=?
+        previous = db.execute("""SELECT warning FROM ml_runs WHERE substr(started,1,10)=?
             AND (source='auto' OR (source='manual' AND status='ok')) AND path=?""",
-            (day,cfg["path"])).fetchone():
-            return "Сегодня запуск уже был"
+            (day,cfg["path"])).fetchone()
+        if previous:
+            return previous["warning"] or "Сегодня запуск уже был"
     from features import source
     with source(cfg["path"]) as src:
-        if not ready(src,day):
+        done, missing = collection(src,day)
+        if not done or (missing and t.strftime("%H:%M")<cfg["fallback"]):
             return "Ждём завершения ежедневного сбора по магазинам"
-    start("auto")
-    return "Автоматический запуск"
+    warning = " · ".join("Запуск без свежих данных по магазину "+s for s in missing)
+    start("auto",warning or None)
+    return warning or "Автоматический запуск"
 
 
 def scheduler():
@@ -167,7 +187,7 @@ def state(demo):
             out.update(results(db,last['id']))
             out.update(details.get(db,last['id'],demo))
             m = out["metrics"]
-            if m["history"] < cfg["days"] or m["gain"] < cfg["gain"]:
+            if last["warning"] or m["history"] < cfg["days"] or m["gain"] < cfg["gain"]:
                 m["preliminary"] = 1
             out["stale"] = last["started"][:10]!=str(now().date())
         return out
@@ -208,6 +228,9 @@ class Handler(BaseHTTPRequestHandler):
                 if not path.is_absolute() or path.suffix!=".db" or path.resolve()==(DATA/"ml.db").resolve():
                     raise ValueError("Укажите полный путь к базе Статистики")
                 at = datetime.strptime(data["at"],"%H:%M").strftime("%H:%M")
+                fallback = datetime.strptime(data.get("fallback","12:00"),"%H:%M").strftime("%H:%M")
+                if fallback<at:
+                    raise ValueError("Запасной запуск должен быть не раньше основного")
                 days,gain = int(data["days"]),float(data["gain"])
                 if not 1<=days<=3650 or not 0<=gain<=100:
                     raise ValueError("Проверьте пороги")
@@ -216,7 +239,7 @@ class Handler(BaseHTTPRequestHandler):
                         db.execute("UPDATE ml_predictions SET preliminary=1")
                         db.execute("UPDATE ml_metrics SET preliminary=1 WHERE run_id IN (SELECT run_id FROM ml_predictions)")
                     db.execute("REPLACE INTO settings VALUES(1,?)",
-                               (json.dumps(dict(path=str(path),at=at,days=days,gain=gain)),))
+                               (json.dumps(dict(path=str(path),at=at,fallback=fallback,days=days,gain=gain)),))
             elif self.path=="/api/start":
                 start("demo" if data.get("demo") else "manual")
             else:

@@ -32,6 +32,8 @@ class HttpTest(unittest.TestCase):
                     app.LOCK.release()
                     demo = json.loads(call("/api/demo"))
                     self.assertEqual(demo["runs"][0]["status"],"ok",demo["runs"])
+                    self.assertGreater(demo["last"]["peak_mib"],0)
+                    self.assertEqual(len(json.loads(demo["last"]["top10"])),10)
                     self.assertEqual(len(demo["predictions"]),32)
                     self.assertIsNone(json.loads(call("/api/state"))["last"])
                 finally:

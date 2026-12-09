@@ -9,8 +9,8 @@ services:
     environment:
       TZ: Europe/Moscow
     volumes:
-      - ${CONFIG_ROOT:?CONFIG_ROOT}/ozon_ml/data:/data
-      - ${CONFIG_ROOT:?CONFIG_ROOT}/ozon_data/data:/ozon_data:ro
+      - /srv/dev-disk-by-uuid-9e04cc1f-10cc-4f8f-a469-0c7579a5c598/config/ozon_ml/data:/data
+      - /srv/dev-disk-by-uuid-9e04cc1f-10cc-4f8f-a469-0c7579a5c598/config/ozon_data/data:/ozon_data:ro
     mem_limit: 1536m
     cpus: 3.0
     stop_grace_period: 60s

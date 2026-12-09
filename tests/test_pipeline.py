@@ -55,3 +55,61 @@ class TestPipeline(unittest.TestCase):
         y = features.historical_curve(x,lines)
         self.assertTrue(pd.isna(y[0]))
         self.assertEqual(list(y[1:]),[25,15])
+
+    def test_same_day_orders_cannot_change_inputs(self):
+        import pandas as pd
+        day = self.today-datetime.timedelta(days=1)
+        with closing(sqlite3.connect(self.path)) as db:
+            def inputs(cut,forecast):
+                x,cols = features.frame(db,cut,forecast)
+                return x.loc[x.day==pd.Timestamp(day),cols].sort_values(features.KEY).reset_index(drop=True)
+            original = inputs(self.today,False)
+            db.execute("""UPDATE hist_posting SET is_premium=1-is_premium,
+                is_ozon_bank=1-is_ozon_bank,status='cancelled' WHERE posting_number LIKE '%2026-09-30'""")
+            db.execute("""UPDATE hist_posting_item SET price=7,quantity=80,customer_price=1
+                        WHERE date_msk='2026-09-30'""")
+            pd.testing.assert_frame_equal(original,inputs(self.today,False))
+            db.execute("DELETE FROM hist_posting_item WHERE date_msk='2026-09-30'")
+            db.execute("DELETE FROM hist_posting WHERE posting_number LIKE '%2026-09-30'")
+            # После удаления сам день без продаж восстанавливается как прогноз.
+            pd.testing.assert_frame_equal(original,inputs(day,True),check_dtype=False)
+
+    def test_gap_and_two_future_days(self):
+        with closing(sqlite3.connect(self.path)) as db:
+            db.execute("DELETE FROM hist_posting_item WHERE date_msk>='2026-09-28'")
+            db.execute("""UPDATE hist_posting SET is_premium=1,is_ozon_bank=0,status='cancelled'
+                         WHERE shop='М1' AND posting_number='101-2026-09-27'""")
+            x,_ = features.frame(db,self.today,True)
+            rows = x[(x.shop=="М1")&(x.sku=="101")&(x.day>="2026-10-01")]
+            self.assertEqual(rows[["cancel","premium","bank"]].values.tolist(),[[1,1,0]]*2)
+            self.assertTrue(rows.lag.isna().all())
+
+    def test_fallback_and_old_settings(self):
+        from unittest.mock import patch
+        import json
+        with patch.object(app,"DATA",self.path.parent), patch.object(app,"now") as clock, \
+                patch.object(app,"start") as launch:
+            app.init()
+            with app.local() as db:
+                db.execute("INSERT INTO settings VALUES(1,?)",(json.dumps({"path":str(self.path)}),))
+                self.assertEqual(app.config(db)["fallback"],"12:00")
+            clock.return_value = datetime.datetime(2026,10,1,12,0)
+            app.tick()
+            launch.assert_not_called()
+            with closing(sqlite3.connect(self.path)) as src:
+                src.execute("INSERT INTO runs(run_id,finished_at,status) VALUES(1,'2026-10-01T04:00:00Z','ok')")
+                src.execute("INSERT INTO snapshot_slots VALUES('М1','daily','2026-10-01T06:30','ok',1,NULL)")
+                src.execute("INSERT INTO snapshot_slots VALUES('М2','daily','2026-10-01T06:30','failed',1,NULL)")
+                src.commit()
+            clock.return_value = datetime.datetime(2026,10,1,11,59)
+            app.tick()
+            launch.assert_not_called()
+            clock.return_value = datetime.datetime(2026,10,1,12,0)
+            msg = "Запуск без свежих данных по магазину М2"
+            self.assertEqual(app.tick(),msg)
+            launch.assert_called_once_with("auto",msg)
+            with app.local() as db:
+                db.execute("""INSERT INTO ml_runs(started,source,path,status,warning)
+                    VALUES('2026-10-01T12:00','auto',?,'ok',?)""",(str(self.path),msg))
+            self.assertEqual(app.tick(),msg)
+            self.assertEqual(launch.call_count,1)
