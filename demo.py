@@ -386,7 +386,7 @@ def generate(db, today, days=154):
     rival = Random(23)
     extra = Random(29)
     db.executescript(SCHEMA)
-    for shop in ("М1", "М2"):
+    for shop in ("Северный", "Южный"):
         for sku in range(101, 109):
             group = ("Флешки" if sku < 105 else "Карты") + " " + str((sku-101)//2+1)
             start = today - timedelta(days=days-(sku-101)//2*8)
@@ -399,7 +399,7 @@ def generate(db, today, days=154):
                 day = str(start+timedelta(days=i))
                 key = (shop,str(sku)+"-"+day)
                 price = rng.randrange(7,15)*100
-                discount = 12 + (previous_price-700)*.025 + (4 if shop=="М2" else 0) + rng.uniform(-.5,.5)
+                discount = 12 + (previous_price-700)*.025 + (4 if shop=="Южный" else 0) + rng.uniform(-.5,.5)
                 previous_price = price
                 q = rng.randint(1,5)
                 db.execute("""INSERT INTO hist_posting(shop,posting_number,scheme,status,is_premium,is_ozon_bank)

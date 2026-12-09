@@ -34,7 +34,7 @@ class TestPipeline(unittest.TestCase):
         with closing(sqlite3.connect(self.path)) as db:
             db.execute("INSERT INTO runs(run_id,finished_at,status) VALUES(1,'2026-10-01T04:00:00Z','ok')")
             self.assertFalse(app.ready(db,str(self.today)))
-            for shop in ("М1","М2"):
+            for shop in ("Северный","Южный"):
                 db.execute("INSERT INTO snapshot_slots VALUES(?,'daily','2026-10-01T06:30','ok',1,NULL)",(shop,))
             self.assertTrue(app.ready(db,str(self.today)))
 
@@ -42,10 +42,10 @@ class TestPipeline(unittest.TestCase):
         from unittest.mock import patch
         with closing(sqlite3.connect(self.path)) as db, patch.object(app,"now") as clock:
             clock.return_value = datetime.datetime(2026,10,1,12,0,tzinfo=app.MSK)
-            db.execute("INSERT INTO runs(run_id,shops,started_at,status) VALUES(1,'М1,М2','2026-10-01T08:30:00Z','running')")
-            db.execute("INSERT INTO runs(run_id,shops,started_at,status) VALUES(2,'М3','2026-09-30T08:00:00Z','running')")
-            db.execute("INSERT INTO runs(run_id,shops,started_at,status) VALUES(3,'М4','2026-10-01T08:00:00Z','ok')")
-            self.assertEqual(app.collecting(db),["М1","М2"])
+            db.execute("INSERT INTO runs(run_id,shops,started_at,status) VALUES(1,'Северный,Южный','2026-10-01T08:30:00Z','running')")
+            db.execute("INSERT INTO runs(run_id,shops,started_at,status) VALUES(2,'Восточный','2026-09-30T08:00:00Z','running')")
+            db.execute("INSERT INTO runs(run_id,shops,started_at,status) VALUES(3,'Западный','2026-10-01T08:00:00Z','ok')")
+            self.assertEqual(app.collecting(db),["Северный","Южный"])
 
     def test_target(self):
         with closing(sqlite3.connect(self.path)) as db:
@@ -87,7 +87,7 @@ class TestPipeline(unittest.TestCase):
         for c in ("since_first","before_action","presale_days","action_days","boost","curve_jump","lag_gap"):
             self.assertIn(c,cols)
         self.assertNotIn("curve",cols)
-        rows = x[(x.shop=="М1")&(x.group_key=="Флешки 1")].sort_values("day").drop_duplicates("day")
+        rows = x[(x.shop=="Северный")&(x.group_key=="Флешки 1")].sort_values("day").drop_duplicates("day")
         first = rows.day.min()
         day = lambda n: rows[rows.day==first+pd.Timedelta(days=n)].iloc[0]
         self.assertTrue(pd.isna(day(0).age))
@@ -130,7 +130,7 @@ class TestPipeline(unittest.TestCase):
             db.execute("UPDATE snap_price SET idx_ozon_min_price=1,idx_external_min_price=1 WHERE date_msk>=?",
                        (str(self.today),))
             db.execute("""INSERT INTO snap_price(shop,slot,snapshot_at,date_msk,sku,marketing_seller_price,
-                idx_ozon_min_price) VALUES('М1','2026-10-01T23:00','2026-10-01T20:00:00Z','2026-10-01',101,5,1)""")
+                idx_ozon_min_price) VALUES('Северный','2026-10-01T23:00','2026-10-01T20:00:00Z','2026-10-01',101,5,1)""")
             pd.testing.assert_frame_equal(original,inputs())
 
     def test_same_day_orders_cannot_change_inputs(self):
@@ -155,9 +155,9 @@ class TestPipeline(unittest.TestCase):
         with closing(sqlite3.connect(self.path)) as db:
             db.execute("DELETE FROM hist_posting_item WHERE date_msk>='2026-09-28'")
             db.execute("""UPDATE hist_posting SET is_premium=1,is_ozon_bank=0,status='cancelled'
-                         WHERE shop='М1' AND posting_number='101-2026-09-27'""")
+                         WHERE shop='Северный' AND posting_number='101-2026-09-27'""")
             x,_ = features.frame(db,self.today,True)
-            rows = x[(x.shop=="М1")&(x.sku=="101")&(x.day>="2026-10-01")]
+            rows = x[(x.shop=="Северный")&(x.sku=="101")&(x.day>="2026-10-01")]
             self.assertEqual(rows[["cancel","premium","bank"]].values.tolist(),[[1,1,0]]*2)
             self.assertTrue(rows.lag.isna().all())
 
@@ -175,14 +175,14 @@ class TestPipeline(unittest.TestCase):
             launch.assert_not_called()
             with closing(sqlite3.connect(self.path)) as src:
                 src.execute("INSERT INTO runs(run_id,finished_at,status) VALUES(1,'2026-10-01T04:00:00Z','ok')")
-                src.execute("INSERT INTO snapshot_slots VALUES('М1','daily','2026-10-01T06:30','ok',1,NULL)")
-                src.execute("INSERT INTO snapshot_slots VALUES('М2','daily','2026-10-01T06:30','failed',1,NULL)")
+                src.execute("INSERT INTO snapshot_slots VALUES('Северный','daily','2026-10-01T06:30','ok',1,NULL)")
+                src.execute("INSERT INTO snapshot_slots VALUES('Южный','daily','2026-10-01T06:30','failed',1,NULL)")
                 src.commit()
             clock.return_value = datetime.datetime(2026,10,1,11,59)
             app.tick()
             launch.assert_not_called()
             clock.return_value = datetime.datetime(2026,10,1,12,0)
-            msg = "Запуск без свежих данных по магазину М2"
+            msg = "Запуск без свежих данных по магазину «Южный»"
             self.assertEqual(app.tick(),msg)
             launch.assert_called_once_with("auto",msg)
             with app.local() as db:
@@ -193,12 +193,12 @@ class TestPipeline(unittest.TestCase):
             with app.local() as db:
                 db.execute("DELETE FROM ml_runs")
                 db.execute("""INSERT INTO ml_runs(started,source,path,status,warning)
-                    VALUES('2026-10-01T09:00','manual',?,'ok','Магазин М1 пропущен: идёт сбор в Статистике')""",
+                    VALUES('2026-10-01T09:00','manual',?,'ok','Магазин Северный пропущен: идёт сбор в Статистике')""",
                     (str(self.path),))
             with closing(sqlite3.connect(self.path)) as src:
-                src.execute("INSERT INTO runs(run_id,shops,started_at,status) VALUES(2,'М1','2026-10-01T08:55:00Z','running')")
+                src.execute("INSERT INTO runs(run_id,shops,started_at,status) VALUES(2,'Северный','2026-10-01T08:55:00Z','running')")
                 src.commit()
-            self.assertEqual(app.tick(),"Ждём окончания сбора в Статистике: М1")
+            self.assertEqual(app.tick(),"Ждём окончания сбора в Статистике: Северный")
             self.assertEqual(launch.call_count,1)
             with closing(sqlite3.connect(self.path)) as src:
                 src.execute("UPDATE runs SET status='ok' WHERE run_id=2")

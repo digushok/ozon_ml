@@ -48,12 +48,12 @@ class DetailsTest(unittest.TestCase):
                 db.execute("""INSERT INTO ml_runs(id,started,path,source,status,version)
                     VALUES(1,?,?,'manual','running',?)""",(app.now().isoformat(),app.DEFAULT["path"],app.VERSION))
                 app.process(db,source,1,app.now().date(),dict(days=200,gain=10))
-                self.assertEqual(db.execute("SELECT offer_id,name FROM ml_names WHERE sku='101' AND shop='М1'").fetchone()[:],
+                self.assertEqual(db.execute("SELECT offer_id,name FROM ml_names WHERE sku='101' AND shop='Северный'").fetchone()[:],
                                  ("A-101","Товар 101"))
                 for grp in ("","Флешки 1"):
                     stored = db.execute("""SELECT feature,magnitude FROM ml_importance WHERE run_id=1
-                        AND shop='М1' AND grp=? ORDER BY magnitude DESC""",(grp,)).fetchall()
-                    got = details.analyze(db,1,"М1",[grp] if grp else [],[])
+                        AND shop='Северный' AND grp=? ORDER BY magnitude DESC""",(grp,)).fetchall()
+                    got = details.analyze(db,1,"Северный",[grp] if grp else [],[])
                     used = [i for i in got["items"] if i["magnitude"]>0]
                     self.assertEqual([i["feature"] for i in used],[r[0] for r in stored])
                     self.assertEqual({i["feature"] for i in got["items"]},
@@ -61,7 +61,7 @@ class DetailsTest(unittest.TestCase):
                     self.assertTrue(all(i["direction"]==details.UNUSED for i in got["items"][len(used):]))
                     for i,r in zip(used,stored):
                         self.assertAlmostEqual(i["magnitude"],r[1],places=4)
-                    bins = db.execute("""SELECT label,units FROM ml_dependence WHERE run_id=1 AND shop='М1'
+                    bins = db.execute("""SELECT label,units FROM ml_dependence WHERE run_id=1 AND shop='Северный'
                         AND grp=? AND feature=? ORDER BY seq""",(grp,got["feature"])).fetchall()
                     self.assertEqual([(b["label"],b["units"]) for b in got["bins"]],[tuple(b) for b in bins])
                 metrics = db.execute("SELECT bias,no_lag,no_shop FROM ml_metrics WHERE run_id=1").fetchone()
@@ -69,36 +69,44 @@ class DetailsTest(unittest.TestCase):
                 names = [r[0] for r in db.execute("SELECT segment FROM ml_segments WHERE run_id=1 ORDER BY seq")]
                 self.assertEqual(names[0],"Все дни")
                 self.assertEqual(db.execute("SELECT count(*) FROM ml_points WHERE run_id=1 AND pred IS NULL").fetchone()[0],0)
-                text = details.report(db,1,"М1",["Флешки 1"],[],["age"],{"age":"День партии"},together=False)
+                text = details.report(db,1,"Северный",["Флешки 1"],[],["age"],{"age":"День партии"},together=False)
                 self.assertIn("Точность по срезам",text)
                 self.assertIn("Модель без «Скидки вчера»",text)
-                self.assertTrue(any(l.startswith("По датам;М1;Группа;Флешки 1") for l in text.splitlines()))
-                days = [l.split(";")[8] for l in text.splitlines() if l.startswith("По дню партии;М1;Группа")]
+                self.assertTrue(any(l.startswith("По датам;Северный;Группа;Флешки 1") for l in text.splitlines()))
+                days = [l.split(";")[8] for l in text.splitlines() if l.startswith("По дню партии;Северный;Группа")]
                 self.assertTrue(days and all(d in [str(a) for a in range(15)]+["15+","до старта акции","нет данных"] for d in days))
                 self.assertIn("Цель «изменение за сутки»",text)
-                both = details.analyze(db,1,"М1",["Флешки 1"],["107"],"age")
-                one = details.analyze(db,1,"М1",["Флешки 1"],[],"age")
+                both = details.analyze(db,1,"Северный",["Флешки 1"],["107"],"age")
+                one = details.analyze(db,1,"Северный",["Флешки 1"],[],"age")
                 self.assertEqual(both["feature"],"age")
                 self.assertGreater(both["units"],one["units"])
-                self.assertEqual(details.analyze(db,1,"М1",["нет такой"],[])["items"],[])
+                self.assertEqual(details.analyze(db,1,"Северный",["нет такой"],[])["items"],[])
 
     def test_skip_shop_during_collection(self):
+        import details
         started = (app.now()-datetime.timedelta(minutes=5)).astimezone(datetime.timezone.utc)
         with tempfile.TemporaryDirectory() as tmp, patch.object(app,"DATA",Path(tmp)):
             app.init()
             with app.local() as db, closing(sqlite3.connect(":memory:")) as source:
                 demo.generate(source,app.now().date())
-                source.execute("INSERT INTO runs(run_id,shops,started_at,status) VALUES(7,'М2',?,'running')",
+                # Ключ магазина в базе и его название могут различаться: показываем название.
+                source.execute("CREATE TABLE dim_shop(shop TEXT PRIMARY KEY,name TEXT,enabled INTEGER,updated_at TEXT)")
+                source.execute("INSERT INTO dim_shop VALUES('Северный','Ромашка',1,''),('Южный','Василёк',1,'')")
+                source.execute("INSERT INTO runs(run_id,shops,started_at,status) VALUES(7,'Южный',?,'running')",
                                (started.strftime("%Y-%m-%dT%H:%M:%SZ"),))
                 db.execute("""INSERT INTO ml_runs(id,started,path,source,status,version)
                     VALUES(1,?,?,'manual','running',?)""",(app.now().isoformat(),app.DEFAULT["path"],app.VERSION))
                 app.process(db,source,1,app.now().date(),dict(days=200,gain=10))
                 shops = {r[0] for r in db.execute("SELECT DISTINCT shop FROM ml_predictions WHERE run_id=1")}
-                self.assertEqual(shops,{"М1"})
+                self.assertEqual(shops,{"Северный"})
                 warning = db.execute("SELECT warning FROM ml_runs WHERE id=1").fetchone()[0]
-                self.assertEqual(warning,"Магазин М2 пропущен: идёт сбор в Статистике")
+                self.assertEqual(warning,"Магазин «Василёк» пропущен: идёт сбор в Статистике")
+                self.assertEqual([r[0] for r in db.execute("SELECT name FROM ml_shops WHERE run_id=1")],["Ромашка"])
+                text = details.report(db,1,"Северный",[],[],["age"],{})
+                self.assertTrue(any(l.startswith("Важность;Ромашка;") for l in text.splitlines()))
+                self.assertNotIn(";Северный;",text)
                 self.assertEqual(db.execute("SELECT preliminary FROM ml_metrics WHERE run_id=1").fetchone()[0],1)
-                source.execute("UPDATE runs SET shops='М1,М2'")
+                source.execute("UPDATE runs SET shops='Северный,Южный'")
                 db.execute("""INSERT INTO ml_runs(id,started,path,source,status,version)
                     VALUES(2,?,?,'manual','running',?)""",(app.now().isoformat(),app.DEFAULT["path"],app.VERSION))
                 with self.assertRaisesRegex(ValueError,"по всем магазинам"):
@@ -131,7 +139,7 @@ class DetailsTest(unittest.TestCase):
             today = datetime.date(2026,10,1)
             demo.generate(db,today,40)
             db.execute("""INSERT INTO event_windows(shop,type,hours,after_to,complete,ozon_disc_change)
-                       VALUES('М1','action_in',24,'2026-09-28T22:00:00Z',1,5)""")
+                       VALUES('Северный','action_in',24,'2026-09-28T22:00:00Z',1,5)""")
             x,cols = features.frame(db,today,True)
             self.assertIn("effect_action_in",cols)
             self.assertTrue(x[x.day<"2026-09-30"].effect_action_in.isna().all())

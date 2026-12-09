@@ -8,7 +8,7 @@ from datetime import datetime, timedelta, timezone
 import numpy as np
 import pandas as pd
 
-from features import CATS
+from features import CATS, shop_names
 from model import Model, importance, mean
 
 SCHEMA = """
@@ -29,6 +29,7 @@ CREATE TABLE IF NOT EXISTS ml_points(run_id INTEGER,shop TEXT,sku TEXT,grp TEXT,
  units REAL,target REAL,x TEXT,shap TEXT,PRIMARY KEY(run_id,shop,sku,day));
 CREATE TABLE IF NOT EXISTS ml_names(run_id INTEGER,shop TEXT,sku TEXT,offer_id TEXT,name TEXT,
  PRIMARY KEY(run_id,shop,sku));
+CREATE TABLE IF NOT EXISTS ml_shops(run_id INTEGER,shop TEXT,name TEXT,PRIMARY KEY(run_id,shop));
 """
 CACHE = {}
 CACHE_LOCK = threading.Lock()
@@ -105,8 +106,17 @@ def points(db,run,te,sh):
          UNION SELECT coalesce(max(id),-1) FROM ml_runs WHERE status='ok' AND source<>'demo')""",(run,))
 
 
+def shop_title(db,run,shop):
+    row = db.execute("SELECT name FROM ml_shops WHERE run_id=? AND shop=?",(run,shop)).fetchone()
+    return row[0] if row else shop
+
+
 def names(db,run,src):
-    """Артикул и название для выбора товаров. Не входят в признаки модели."""
+    """Артикул и название для выбора товаров и магазинов. Не входят в признаки модели."""
+    shops = shop_names(src)
+    known = {r[0] for r in db.execute("SELECT DISTINCT shop FROM ml_points WHERE run_id=?",(run,))}
+    db.executemany("INSERT OR REPLACE INTO ml_shops VALUES(?,?,?)",
+                   [(run,s,shops.get(s,s)) for s in known])
     try:
         rows = src.execute("""SELECT shop,sku,offer_id,name,max(date_msk) FROM mart_daily_sku
             WHERE offer_id IS NOT NULL OR name IS NOT NULL GROUP BY shop,sku""").fetchall()
@@ -182,6 +192,7 @@ def number(v):
 def report(db,run,shop,groups,skus,features,labels,separate=True,together=True,demo=False,title=""):
     """CSV для Excel: точность, заполненность, важность, интервалы и дни по каждому объекту, прогноз."""
     base,x,sh = load_points(db,run,shop)
+    place = shop_title(db,run,shop)
     titles = {r[0]:r[1:] for r in db.execute("SELECT sku,offer_id,name FROM ml_names WHERE run_id=? AND shop=?",
                                              (run,shop))}
     def sku_title(k):
@@ -218,7 +229,7 @@ def report(db,run,shop,groups,skus,features,labels,separate=True,together=True,d
                 "Заполнено, %","Главные вклады"])
     for kind,grp,sku,m in objects:
         if not m.any():
-            w.writerow(["Нет продаж в проверке",shop,kind,grp,sku])
+            w.writerow(["Нет продаж в проверке",place,kind,grp,sku])
             continue
         part = x[m].assign(units=base.units[m])
         rows = base[m]
@@ -228,10 +239,10 @@ def report(db,run,shop,groups,skus,features,labels,separate=True,together=True,d
         for f in chosen:
             i = items.get(f,dict(magnitude=0.,direction=UNUSED))
             name = labels.get(f,f)
-            w.writerow(["Важность",shop,kind,grp,sku,name,number(i["magnitude"]),i["direction"],
+            w.writerow(["Важность",place,kind,grp,sku,name,number(i["magnitude"]),i["direction"],
                         "","","","","","",number(fill.get(f,0.))])
             for b in intervals(part[f],sh[f],base.target,base.units):
-                w.writerow(["Интервалы",shop,kind,grp,sku,name,"","",b["label"],b["units"],
+                w.writerow(["Интервалы",place,kind,grp,sku,name,"","",b["label"],b["units"],
                             number(b["effect"]),number(b["discount"])])
         lag = pd.to_numeric(part["lag"],errors="coerce") if "lag" in part else pd.Series(np.nan,index=part.index)
         for day,idx in rows.groupby("day").groups.items():
@@ -239,7 +250,7 @@ def report(db,run,shop,groups,skus,features,labels,separate=True,together=True,d
             contrib = (sh.loc[idx].mul(u,axis=0).sum()/u.sum())
             top = contrib.reindex(contrib.abs().sort_values(ascending=False).index[:3])
             have = lag.loc[idx].notna()
-            w.writerow(["По датам",shop,kind,grp,sku,"","","",day,int(u.sum()),"",
+            w.writerow(["По датам",place,kind,grp,sku,"","","",day,int(u.sum()),"",
                         number(mean(rows.target.loc[idx],u)),
                         number(mean(rows.pred.loc[idx],u)) if rows.pred.loc[idx].notna().all() else "",
                         number(mean(lag.loc[idx][have],u[have])) if have.any() else "","",
@@ -251,7 +262,7 @@ def report(db,run,shop,groups,skus,features,labels,separate=True,together=True,d
             fact = mean(rows.target.loc[idx],u)
             pred = rows.pred.loc[idx]
             model = mean(pred,u) if pred.notna().all() else None
-            w.writerow(["По дню партии",shop,kind,grp,sku,"","","",label,int(u.sum()),number(effect),
+            w.writerow(["По дню партии",place,kind,grp,sku,"","","",label,int(u.sum()),number(effect),
                         number(fact),"" if model is None else number(model),"","",
                         "" if model is None else "ошибка "+number(mean((pred-rows.target.loc[idx]).abs(),u))])
     table = "demo_predictions" if demo else "ml_predictions"
@@ -259,7 +270,7 @@ def report(db,run,shop,groups,skus,features,labels,separate=True,together=True,d
         USING(run_id,shop,sku) WHERE run_id=? AND shop=? ORDER BY p.sku,date_msk""",(run,shop)).fetchall()
     for k,g,day,value in rows:
         if (not groups and not skus) or g in groups or k in skus:
-            w.writerow(["Прогноз",shop,"Товар",g,sku_title(k),"","","",day,"","",number(value)])
+            w.writerow(["Прогноз",place,"Товар",g,sku_title(k),"","","",day,"","",number(value)])
     return "\ufeff"+out.getvalue()
 
 
@@ -331,4 +342,5 @@ def get(db,run,demo):
                     (SELECT shop,sku,grp,units FROM ml_points WHERE run_id=?
                      UNION ALL SELECT shop,sku,grp,0 FROM ml_products WHERE run_id=?) c
                     LEFT JOIN ml_names n ON n.run_id=? AND n.shop=c.shop AND n.sku=c.sku
-                    GROUP BY c.shop,c.sku,c.grp ORDER BY c.shop,c.grp,c.sku""",(run,run,run)))
+                    GROUP BY c.shop,c.sku,c.grp ORDER BY c.shop,c.grp,c.sku""",(run,run,run)),
+                shops={r[0]:r[1] for r in db.execute("SELECT shop,name FROM ml_shops WHERE run_id=?",(run,))})

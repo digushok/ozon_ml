@@ -84,7 +84,8 @@ def process(db,src,run,today,cfg):
         if not len(x):
             raise ValueError("Идёт сбор в Статистике по всем магазинам. Дождитесь окончания и запустите снова.")
         x["shop"] = x.shop.cat.remove_unused_categories()
-        note = " · ".join("Магазин "+s+" пропущен: идёт сбор в Статистике" for s in busy)
+        shops = details.shop_names(src)
+        note = " · ".join("Магазин «"+shops.get(s,s)+"» пропущен: идёт сбор в Статистике" for s in busy)
         db.execute("UPDATE ml_runs SET warning=coalesce(warning||' · ','')||? WHERE id=?",(note,run))
     _,te,sh = train(db,x,cols,run,today,cfg)
     details.dependence(db,run,te,sh)
@@ -200,15 +201,16 @@ def tick():
             (day,INTERRUPTED,cfg["path"])).fetchone()
         if previous:
             return previous["warning"] or "Сегодня запуск уже был"
-    from features import source
+    from features import source, shop_names
     with source(cfg["path"]) as src:
         done, missing = collection(src,day)
+        titles = shop_names(src)
         if not done or (missing and t.strftime("%H:%M")<cfg["fallback"]):
             return "Ждём завершения ежедневного сбора по магазинам"
         busy = collecting(src)
         if busy:
-            return "Ждём окончания сбора в Статистике: "+", ".join(busy)
-    warning = " · ".join("Запуск без свежих данных по магазину "+s for s in missing)
+            return "Ждём окончания сбора в Статистике: "+", ".join(titles.get(s,s) for s in busy)
+    warning = " · ".join("Запуск без свежих данных по магазину «"+titles.get(s,s)+"»" for s in missing)
     start("auto",warning or None)
     return warning or "Автоматический запуск"
 
@@ -262,7 +264,7 @@ def download(data):
         if not last:
             raise ValueError("Нет готового расчёта")
         flag = db.execute("SELECT preliminary FROM ml_metrics WHERE run_id=?",(last["id"],)).fetchone()
-        title = ("Аналитика Ozon "+VERSION+" · расчёт "+last["started"][:16].replace("T"," ")+" · магазин "+shop+
+        title = ("Аналитика Ozon "+VERSION+" · расчёт "+last["started"][:16].replace("T"," ")+" · магазин "+details.shop_title(db,last["id"],shop)+
                  (" · демо" if demo else "")+(" · предварительно" if demo or last["warning"] or (flag and flag[0]) else ""))
         text = details.report(db,last["id"],shop,groups,skus,[str(f) for f in features],
                               {str(k):str(v) for k,v in labels.items()},bool(data.get("separate",True)),
@@ -290,6 +292,11 @@ def state(demo):
 
 
 class Handler(BaseHTTPRequestHandler):
+    def log_message(self, fmt, *args):
+        # Проверку готовности Docker раз в минуту в журнал не пишем.
+        if not self.path.startswith("/api/ping"):
+            super().log_message(fmt,*args)
+
     def reply(self, obj, code=200, mime="application/json", name=None):
         body = obj if isinstance(obj,bytes) else json.dumps(obj,allow_nan=False).encode()
         self.send_response(code)
