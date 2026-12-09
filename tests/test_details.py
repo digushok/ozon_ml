@@ -30,11 +30,41 @@ class DetailsTest(unittest.TestCase):
                 json.dumps(result,allow_nan=False)
                 self.assertEqual(len(result["predictions"]),32)
                 self.assertTrue(all(p["preliminary"]==1 for p in result["predictions"]))
-                self.assertGreater(len(result["bins"]),0)
+                self.assertEqual(len({(c["shop"],c["sku"]) for c in result["catalog"]}),16)
+                shop = result["catalog"][0]["shop"]
+                self.assertGreater(len(app.explore(dict(demo=demo_mode,shop=shop))["bins"]),0)
                 items = result["changes"]
                 self.assertGreater(len(items),0)
                 match = [r for r in items if r["sku"]==items[0]["sku"] and r["shop"]==items[0]["shop"]]
                 self.assertAlmostEqual(sum(r["effect"] for r in match),match[0]["estimated"])
+
+    def test_selection_matches_stored(self):
+        import details
+        with tempfile.TemporaryDirectory() as tmp, patch.object(app,"DATA",Path(tmp)):
+            app.init()
+            with app.local() as db, closing(sqlite3.connect(":memory:")) as source:
+                demo.generate(source,app.now().date())
+                source.execute("UPDATE mart_daily_sku SET offer_id='A-'||sku,name='Товар '||sku")
+                db.execute("""INSERT INTO ml_runs(id,started,path,source,status,version)
+                    VALUES(1,?,?,'manual','running',?)""",(app.now().isoformat(),app.DEFAULT["path"],app.VERSION))
+                app.process(db,source,1,app.now().date(),dict(days=200,gain=10))
+                self.assertEqual(db.execute("SELECT offer_id,name FROM ml_names WHERE sku='101' AND shop='М1'").fetchone()[:],
+                                 ("A-101","Товар 101"))
+                for grp in ("","Флешки 1"):
+                    stored = db.execute("""SELECT feature,magnitude FROM ml_importance WHERE run_id=1
+                        AND shop='М1' AND grp=? ORDER BY magnitude DESC""",(grp,)).fetchall()
+                    got = details.analyze(db,1,"М1",[grp] if grp else [],[])
+                    self.assertEqual([i["feature"] for i in got["items"]],[r[0] for r in stored])
+                    for i,r in zip(got["items"],stored):
+                        self.assertAlmostEqual(i["magnitude"],r[1],places=4)
+                    bins = db.execute("""SELECT label,units FROM ml_dependence WHERE run_id=1 AND shop='М1'
+                        AND grp=? AND feature=? ORDER BY seq""",(grp,got["feature"])).fetchall()
+                    self.assertEqual([(b["label"],b["units"]) for b in got["bins"]],[tuple(b) for b in bins])
+                both = details.analyze(db,1,"М1",["Флешки 1"],["107"],"age")
+                one = details.analyze(db,1,"М1",["Флешки 1"],[],"age")
+                self.assertEqual(both["feature"],"age")
+                self.assertGreater(both["units"],one["units"])
+                self.assertEqual(details.analyze(db,1,"М1",["нет такой"],[])["items"],[])
 
     def test_skip_shop_during_collection(self):
         started = (app.now()-datetime.timedelta(minutes=5)).astimezone(datetime.timezone.utc)

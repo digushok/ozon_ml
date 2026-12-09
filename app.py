@@ -84,6 +84,8 @@ def process(db,src,run,today,cfg):
         db.execute("UPDATE ml_runs SET warning=coalesce(warning||' · ','')||? WHERE id=?",(note,run))
     _,te,sh = train(db,x,cols,run,today,cfg)
     details.dependence(db,run,te,sh)
+    details.points(db,run,te,sh)
+    details.names(db,run,src)
     details.explain(db,run,today,te,sh)
     if db.execute("SELECT warning FROM ml_runs WHERE id=?",(run,)).fetchone()[0]:
         db.execute("UPDATE ml_metrics SET preliminary=1 WHERE run_id=?",(run,))
@@ -193,12 +195,56 @@ def scheduler():
         time.sleep(60)
 
 
+def latest(db,demo,cfg=None):
+    cfg = cfg or config(db)
+    return db.execute("""SELECT * FROM ml_runs WHERE status='ok' AND path=? AND version=?
+                       ORDER BY id DESC LIMIT 1""",("" if demo else cfg["path"],VERSION)).fetchone()
+
+
+def selection(data):
+    """Магазин, группы и товары из запроса. Группа определяется внутри магазина."""
+    shop = str(data["shop"])
+    groups,skus = data.get("groups") or [],data.get("skus") or []
+    if not isinstance(groups,list) or not isinstance(skus,list) or len(groups)+len(skus)>5000:
+        raise ValueError("Неверный выбор групп и товаров")
+    return shop,[str(g) for g in groups],[str(k) for k in skus]
+
+
+def explore(data):
+    shop,groups,skus = selection(data)
+    import details
+    with local() as db:
+        last = latest(db,bool(data.get("demo")))
+        if not last:
+            raise ValueError("Нет готового расчёта")
+        return details.analyze(db,last["id"],shop,groups,skus,data.get("feature"))
+
+
+def download(data):
+    shop,groups,skus = selection(data)
+    features,labels = data.get("features") or [],data.get("labels") or {}
+    if not isinstance(features,list) or not isinstance(labels,dict):
+        raise ValueError("Неверный список факторов")
+    demo = bool(data.get("demo"))
+    import details
+    with local() as db:
+        last = latest(db,demo)
+        if not last:
+            raise ValueError("Нет готового расчёта")
+        flag = db.execute("SELECT preliminary FROM ml_metrics WHERE run_id=?",(last["id"],)).fetchone()
+        title = ("Аналитика Ozon "+VERSION+" · расчёт "+last["started"][:16].replace("T"," ")+" · магазин "+shop+
+                 (" · демо" if demo else "")+(" · предварительно" if demo or last["warning"] or (flag and flag[0]) else ""))
+        text = details.report(db,last["id"],shop,groups,skus,[str(f) for f in features],
+                              {str(k):str(v) for k,v in labels.items()},bool(data.get("separate",True)),
+                              bool(data.get("together",True)),demo,title)
+    return text.encode("utf-8")
+
+
 def state(demo):
     with local() as db:
         cfg = config(db)
         runs = [dict(r) for r in db.execute("SELECT * FROM ml_runs ORDER BY id DESC LIMIT 50")]
-        last = db.execute("""SELECT * FROM ml_runs WHERE status='ok' AND path=? AND version=?
-                           ORDER BY id DESC LIMIT 1""",("" if demo else cfg["path"],VERSION)).fetchone()
+        last = latest(db,demo,cfg)
         out = dict(config=cfg,version=VERSION,runs=runs,busy=LOCK.locked(),status=STATUS,
                    last=dict(last) if last else None)
         if last:
@@ -214,10 +260,12 @@ def state(demo):
 
 
 class Handler(BaseHTTPRequestHandler):
-    def reply(self, obj, code=200, mime="application/json"):
+    def reply(self, obj, code=200, mime="application/json", name=None):
         body = obj if isinstance(obj,bytes) else json.dumps(obj,allow_nan=False).encode()
         self.send_response(code)
         self.send_header("Content-Type",mime+"; charset=utf-8")
+        if name:
+            self.send_header("Content-Disposition","attachment; filename=\""+name+"\"")
         self.send_header("Content-Length",str(len(body)))
         self.send_header("Cache-Control","no-store")
         self.end_headers()
@@ -240,7 +288,7 @@ class Handler(BaseHTTPRequestHandler):
             if self.headers.get("X-Ozon-ML") != "1":
                 return self.send_error(403)
             size = int(self.headers.get("Content-Length","0"))
-            if not 0<size<=4096:
+            if not 0<size<=262144:
                 raise ValueError("Неверный размер запроса")
             data = json.loads(self.rfile.read(size))
             if self.path=="/api/config":
@@ -260,6 +308,10 @@ class Handler(BaseHTTPRequestHandler):
                         db.execute("UPDATE ml_metrics SET preliminary=1 WHERE run_id IN (SELECT run_id FROM ml_predictions)")
                     db.execute("REPLACE INTO settings VALUES(1,?)",
                                (json.dumps(dict(path=str(path),at=at,fallback=fallback,days=days,gain=gain)),))
+            elif self.path=="/api/explore":
+                return self.reply(explore(data))
+            elif self.path=="/api/report":
+                return self.reply(download(data),mime="text/csv",name="ozon_ml_report.csv")
             elif self.path=="/api/start":
                 start("demo" if data.get("demo") else "manual")
             else:
