@@ -1,6 +1,6 @@
 const $=id=>document.getElementById(id)
 const esc=x=>String(x??'—').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;')
-let demo=false,timer,data
+let demo=false,timer,data,rendered
 const form=document.querySelector('form')
 async function api(path,obj){
  const r=await fetch('/api/'+path,obj?{method:'POST',headers:{'X-Ozon-ML':'1'},body:JSON.stringify(obj)}:{})
@@ -18,7 +18,9 @@ function report(d){
  const m=d.metrics
  $('result').innerHTML=(m.preliminary||demo||d.stale?'<div class="notice"><strong>Предварительно — решения не принимать</strong><br>'+(demo?'Демо на вымышленных заказах. ':'')+(d.stale?'Расчёт устарел. ':'')+'Дней с продажами — '+m.history+', нужно '+d.config.days+'. Выигрыш — '+fmt(m.gain)+'%, нужно '+d.config.gain+'%.</div>':'')+
  '<p>Модель показывает связи, а не причины. Расчёт от '+esc(d.last.started.slice(0,10))+'.</p>'+
- '<article><div class="row"><h2>Что важнее всего</h2><div class="row"><select aria-label="Магазин" id="shop">'+options(d.items.map(i=>i.shop))+'</select><select aria-label="Группа" id="grp"></select></div></div><p><small>Средний вклад по модулю, п. п.</small></p><div id="bars"></div></article><div id="details"></div>'+
+ '<article><div class="row"><h2>Что важнее всего</h2><div class="row"><select aria-label="Магазин" id="shop">'+options(d.catalog.map(i=>i.shop))+'</select><button id="pick" aria-expanded="false"></button></div></div>'+
+ '<div id="panel" class="panel" hidden><input id="find" type="search" placeholder="Найти группу, SKU, артикул или название" aria-label="Поиск"><div id="list" class="list"></div><div class="row"><button id="clearSel">Сбросить выбор</button><button id="closeSel" class="primary">Готово</button></div></div>'+
+ '<div id="chips" class="chips"></div><p><small id="scope"></small></p><div id="bars"></div></article><div id="details"></div>'+
  '<article><h2>Точность · все магазины</h2><small>'+m.test_from+' — '+m.test_to+' · '+m.days+' дн. с продажами · '+m.batches+' партий · '+fmt(m.units)+' шт.</small><div class="cards">'+
  [['Ошибка модели',m.mae],['По дню партии',m.curve],['Как вчера',m.lag]].map(([t,v])=>'<div>'+t+'<br><strong>'+fmt(v)+' п. п.</strong></div>').join('')+'</div><small>Меньше — лучше. Данные по дню партии есть для '+fmt(m.curve_coverage)+'% штук, за вчера — для '+fmt(m.lag_coverage)+'%. Для пропусков взята средняя скидка магазина за прошлые 28 дней, затем средняя по обучению.</small></article>'
  if(!demo && d.last.top10){
@@ -40,16 +42,7 @@ function report(d){
    catch{pre.parentElement.open=true;$('copyReport').textContent='Выделите и скопируйте текст выше'}
   }
  }
- $('shop').onchange=()=>{
-  $('grp').innerHTML=options(['',...d.items.filter(i=>i.shop===$('shop').value).map(i=>i.grp)],'Все группы')
-  $('grp').onchange()
- }
- $('grp').onchange=()=>{
-  const rows=d.items.filter(i=>i.shop===$('shop').value&&i.grp===$('grp').value)
-  $('bars').innerHTML=rows.slice(0,10).map(i=>'<div class="factor"><div class="row"><span>'+esc(label(i.feature))+' <small>'+esc(i.direction)+'</small></span><b>'+fmt(i.magnitude)+'</b></div><div class="track"><div style="width:'+100*i.magnitude/rows[0].magnitude+'%"></div></div></div>').join('')||'Нет заметных вкладов'
-  renderDetails(d,rows)
- }
- $('shop').onchange()
+ setupSelection(d)
 }
 async function load(){
  clearTimeout(timer)
@@ -61,7 +54,8 @@ async function load(){
  $('demo').textContent=demo?'Мои данные':'Демо'
  if(!form.dataset.loaded){for(const [k,v] of Object.entries(d.config))form.elements[k].value=v; form.dataset.loaded=1}
  $('runs').innerHTML=d.runs.map(r=>'<div class="entry">'+esc(r.started.slice(0,16).replace('T',' '))+' · '+({auto:'По расписанию',manual:'Вручную',demo:'Демо'})[r.source]+' · <b>'+({running:'В работе',ok:'Готово',error:'Ошибка'})[r.status]+'</b><br><small>'+esc(r.error||((r.rows??'—')+' строк · '+(r.features??'—')+' признаков · '+(r.duration??'—')+' с'))+(r.peak_mib?' · пик '+fmt(r.peak_mib)+' МиБ':'')+'</small>'+(r.warning?'<p>'+esc(r.warning)+'</p>':'')+'</div>').join('')||'Запусков пока нет'
- report(d)
+ const key=(demo?'demo':'real')+':'+(d.last?.id??'')+':'+(d.stale?1:0)
+ if(key!==rendered){rendered=key;report(d)}
  if(d.runs[0]?.status==='error' && (d.runs[0].source==='demo')===demo)$('error').textContent='Последний расчёт не удался. См. журнал.'
  if(d.busy)timer=setTimeout(load,1800)
  }catch(e){$('error').textContent=e.message}
@@ -81,32 +75,146 @@ form.onsubmit=async e=>{e.preventDefault();if(await post('config',Object.fromEnt
 load()
 
 const signed=v=>(v>0?'+':'')+fmt(v)
-function renderDetails(d,rows){
- const shop=$('shop').value, group=$('grp').value
- const bins=d.bins.filter(b=>b.shop===shop&&b.grp===group)
- const changes=d.changes.filter(b=>b.shop===shop&&(!group||b.grp===group))
- const predictions=d.predictions.filter(p=>p.shop===shop&&(!group||p.grp===group))
- const skus=[...changes,...predictions].map(p=>p.sku).sort()
- $('details').innerHTML='<article><div class="row"><h2>Как скидка зависит от фактора</h2><select id="feature" aria-label="Фактор">'+
- rows.filter(i=>bins.some(b=>b.feature===i.feature)).map(i=>'<option value="'+esc(i.feature)+'">'+esc(label(i.feature))+'</option>').join('')+
- '</select></div><p><small>Слева от нуля фактор снижает оценку модели, справа — повышает. Рядом указана фактическая скидка.</small></p><div id="chart"></div></article>'+
- '<article><div class="row"><h2>Почему изменилась скидка вчера</h2><select aria-label="Товар" id="sku">'+options(skus)+'</select></div><div id="change"></div><div id="future"></div></article>'
- $('feature').onchange=()=>{
-  const points=bins.filter(b=>b.feature===$('feature').value)
-  const max=Math.max(...points.map(p=>Math.abs(p.effect)),0.001)
-  $('chart').innerHTML=points.map(p=>{
-   const width=Math.abs(p.effect)*50/max
-   return '<div class="bin"><span>'+esc(p.label)+'<br><small>'+fmt(p.units)+' шт.</small></span><div class="axis"><i style="background:'+(p.effect<0?'#c2683c':'#109576')+';left:'+(p.effect<0?50-width:50)+'%;width:'+width+'%"></i></div><span>'+signed(p.effect)+' п. п.<br><small>Факт '+fmt(p.discount)+'%</small></span></div>'
-  }).join('')||'Нет значений за период проверки'
+// Выбор групп и товаров хранится в браузере отдельно для демо и своих данных.
+const store=JSON.parse(localStorage.getItem('ozonml-ui')||'{}')
+const view=()=>store[demo?'demo':'real']??={groups:[],skus:[],feature:null,sku:null,report:null}
+const remember=()=>localStorage.setItem('ozonml-ui',JSON.stringify(store))
+let token=0,pending,current=null,drawChange=()=>{}
+function setupSelection(d){
+ const ui=view()
+ const shops=[...new Set(d.catalog.map(i=>i.shop))]
+ if(!shops.length){$('bars').textContent='Нет строк проверки. Обучите модель заново.';return}
+ if(!shops.includes(ui.shop))Object.assign(ui,{shop:shops[0],groups:[],skus:[]})
+ $('shop').value=ui.shop
+ $('shop').onchange=()=>{Object.assign(ui,{shop:$('shop').value,groups:[],skus:[]});remember();drawList();refresh()}
+ $('pick').onclick=()=>{const open=$('panel').hidden;$('panel').hidden=!open;$('pick').setAttribute('aria-expanded',open);if(open)$('find').focus()}
+ $('closeSel').onclick=()=>{$('panel').hidden=true;$('pick').setAttribute('aria-expanded',false)}
+ $('clearSel').onclick=()=>{ui.groups=[];ui.skus=[];remember();drawList();refresh()}
+ $('find').oninput=drawList
+ $('list').onchange=e=>{
+  const box=e.target,list=box.dataset.kind==='g'?ui.groups:ui.skus
+  const at=list.indexOf(box.value)
+  if(box.checked&&at<0)list.push(box.value);if(!box.checked&&at>=0)list.splice(at,1)
+  remember();drawChips();clearTimeout(pending);pending=setTimeout(refresh,250)
  }
- $('sku').onchange=()=>{
-  const a=changes.filter(c=>c.sku===$('sku').value),r=a[0]
-  $('change').innerHTML=!r?'<p>Нет продаж с известной оплатой за оба дня.</p>':
-  '<p>'+esc(r.day)+' к предыдущему дню · факт <b>'+signed(r.actual)+' п. п.</b></p><p>Модель объясняет '+signed(r.estimated)+' п. п. Остаток '+signed(r.actual-r.estimated)+' п. п.</p>'+
+ $('chips').onclick=e=>{
+  const b=e.target.closest('button');if(!b)return
+  const list=b.dataset.kind==='g'?ui.groups:ui.skus
+  list.splice(list.indexOf(b.dataset.v),1);remember();drawList();refresh()
+ }
+ drawList();refresh()
+}
+const product=i=>[i.sku,i.offer_id,i.name].filter(Boolean).join(' · ')
+function drawList(){
+ const ui=view(),q=$('find').value.trim().toLowerCase()
+ const items=data.catalog.filter(i=>i.shop===ui.shop)
+ const groups=[...new Set(items.map(i=>i.grp))]
+ $('list').innerHTML=groups.map(g=>{
+  const own=items.filter(i=>i.grp===g)
+  const hitGroup=!q||g.toLowerCase().includes(q)
+  const shown=hitGroup?own:own.filter(i=>product(i).toLowerCase().includes(q))
+  if(!shown.length)return ''
+  const units=own.reduce((a,i)=>a+i.units,0)
+  return '<div class="grp">'+(g?'<label><input type="checkbox" data-kind="g" value="'+esc(g)+'"'+(ui.groups.includes(g)?' checked':'')+'> <b>'+esc(g)+'</b> <small>'+own.length+' тов. · '+fmt(units)+' шт.</small></label>':'<small>Без группы</small>')+
+  shown.map(i=>'<label class="sku"><input type="checkbox" data-kind="s" value="'+esc(i.sku)+'"'+(ui.skus.includes(i.sku)?' checked':'')+'> '+esc(product(i))+' <small>'+fmt(i.units)+' шт.</small></label>').join('')+'</div>'
+ }).join('')||'<p>Ничего не найдено</p>'
+ drawChips()
+}
+function drawChips(){
+ const ui=view(),n=ui.groups.length+ui.skus.length
+ $('pick').textContent=n?'Выбрано: '+(ui.groups.length?ui.groups.length+' гр.':'')+(ui.groups.length&&ui.skus.length?', ':'')+(ui.skus.length?ui.skus.length+' тов.':'')+' ▾':'Все группы и товары ▾'
+ const names=Object.fromEntries(data.catalog.filter(i=>i.shop===ui.shop).map(i=>[i.sku,product(i)]))
+ $('chips').innerHTML=ui.groups.map(g=>'<button class="chip" data-kind="g" data-v="'+esc(g)+'" title="Убрать">Группа: '+esc(g)+' ×</button>').join('')+
+  ui.skus.map(k=>'<button class="chip" data-kind="s" data-v="'+esc(k)+'" title="Убрать">Товар: '+esc(names[k]||k)+' ×</button>').join('')
+}
+async function refresh(){
+ const ui=view(),mine=++token
+ $('scope').textContent='Считаю…'
+ try{
+  const r=await api('explore',{demo,shop:ui.shop,groups:ui.groups,skus:ui.skus,feature:ui.feature})
+  if(mine!==token)return
+  current=r
+  const n=ui.groups.length+ui.skus.length
+  $('scope').textContent=(n?'Выбранные группы и товары':'Весь магазин '+ui.shop)+' · '+fmt(r.units)+' шт. за период проверки · средний вклад по модулю, п. п.'
+  $('bars').innerHTML=r.items.slice(0,10).map(i=>'<div class="factor"><div class="row"><span>'+esc(label(i.feature))+' <small>'+esc(i.direction)+'</small></span><b>'+fmt(i.magnitude)+'</b></div><div class="track"><div style="width:'+100*i.magnitude/r.items[0].magnitude+'%"></div></div></div>').join('')||'Нет продаж в выбранном за период проверки'
+  renderDetails(r)
+ }catch(e){if(mine===token)$('scope').textContent=e.message}
+}
+function inSelection(row){
+ const ui=view()
+ return row.shop===ui.shop&&(!ui.groups.length&&!ui.skus.length||ui.groups.includes(row.grp)||ui.skus.includes(row.sku))
+}
+function renderDetails(r){
+ const ui=view(),d=data
+ const changes=d.changes.filter(inSelection),predictions=d.predictions.filter(inSelection)
+ const skus=[...new Set([...changes,...predictions].map(p=>p.sku))].sort()
+ if(!$('feature')){
+  $('details').innerHTML='<article><div class="row"><h2>Как скидка зависит от фактора</h2><select id="feature" aria-label="Фактор"></select></div><p><small>Слева от нуля фактор снижает оценку модели, справа — повышает. Рядом указана фактическая скидка.</small></p><div id="chart"></div></article>'+
+  '<article><div class="row"><h2>Почему изменилась скидка вчера</h2><select aria-label="Товар" id="sku"></select></div><div id="change"></div><div id="future"></div></article>'+
+  '<article><h2>Скачать отчёт</h2><p><small>По группам и товарам, выбранным выше. Если ничего не выбрано — по всему магазину. Файл CSV открывается в Excel.</small></p>'+
+  '<label class="inline"><input type="checkbox" id="separate" checked> Каждая группа и товар отдельно</label> <label class="inline"><input type="checkbox" id="together" checked> Всё выбранное вместе</label>'+
+  '<details><summary id="fsum"></summary><div class="row start"><button id="fAll">Все</button><button id="fTop">Топ-10</button><button id="fNone">Снять все</button></div><div id="flist" class="flist"></div></details>'+
+  '<button id="download" class="primary">Скачать отчёт</button> <small id="dlstate"></small></article>'
+  $('feature').onchange=async()=>{
+   ui.feature=$('feature').value;remember()
+   const mine=++token
+   try{const x=await api('explore',{demo,shop:ui.shop,groups:ui.groups,skus:ui.skus,feature:ui.feature});if(mine===token){current=x;drawChart(x)}}
+   catch(e){$('chart').textContent=e.message}
+  }
+  $('sku').onchange=()=>{ui.sku=$('sku').value;remember();drawChange()}
+  $('flist').onchange=()=>{ui.report=[...$('flist').querySelectorAll('input:checked')].map(i=>i.value);remember();drawFeatures()}
+  $('fAll').onclick=()=>{ui.report=current.items.map(i=>i.feature);remember();drawFeatures()}
+  $('fTop').onclick=()=>{ui.report=null;remember();drawFeatures()}
+  $('fNone').onclick=()=>{ui.report=[];remember();drawFeatures()}
+  $('download').onclick=downloadReport
+ }
+ $('feature').innerHTML=r.items.map(i=>'<option value="'+esc(i.feature)+'">'+esc(label(i.feature))+'</option>').join('')
+ if(r.feature)$('feature').value=r.feature
+ drawChart(r)
+ $('sku').innerHTML=options(skus.map(k=>k))
+ const names=Object.fromEntries(d.catalog.filter(i=>i.shop===ui.shop).map(i=>[i.sku,product(i)]))
+ for(const o of $('sku').options)o.textContent=names[o.value]||o.value
+ if(skus.includes(ui.sku))$('sku').value=ui.sku
+ drawChange=()=>{
+  const sku=$('sku').value,a=changes.filter(c=>c.sku===sku),c0=a[0]
+  $('change').innerHTML=!skus.length?'<p>Нет товаров в выбранном.</p>':!c0?'<p>Нет продаж с известной оплатой за оба дня.</p>':
+  '<p>'+esc(c0.day)+' к предыдущему дню · факт <b>'+signed(c0.actual)+' п. п.</b></p><p>Модель объясняет '+signed(c0.estimated)+' п. п. Остаток '+signed(c0.actual-c0.estimated)+' п. п.</p>'+
   a.filter(c=>Math.abs(c.effect)>=0.005).map(c=>'<div class="entry row"><span>'+esc(label(c.feature))+'<br><small>'+esc(c.old_value)+' → '+esc(c.new_value)+'</small></span><b>'+signed(c.effect)+' п. п.</b></div>').join('')
-  const future=predictions.filter(p=>p.sku===$('sku').value)
+  const future=predictions.filter(p=>p.sku===sku)
   $('future').innerHTML=future.length?'<h2>Ожидаемая скидка</h2><div class="cards">'+future.map(p=>'<div>'+esc(p.date_msk)+'<br><strong>'+fmt(p.discount_pct)+'%</strong></div>').join('')+'</div><small>При последней известной цене продавца. На второй день вместо вчерашней скидки используется прогноз на первый. Точность этих прогнозов отдельно не проверялась.</small>':''
  }
- $('feature').onchange()
- $('sku').onchange()
+ drawChange()
+ drawFeatures()
+}
+function drawChart(r){
+ const points=r.bins
+ const max=Math.max(...points.map(p=>Math.abs(p.effect)),0.001)
+ $('chart').innerHTML=points.map(p=>{
+  const width=Math.abs(p.effect)*50/max
+  return '<div class="bin"><span>'+esc(p.label)+'<br><small>'+fmt(p.units)+' шт.</small></span><div class="axis"><i style="background:'+(p.effect<0?'#c2683c':'#109576')+';left:'+(p.effect<0?50-width:50)+'%;width:'+width+'%"></i></div><span>'+signed(p.effect)+' п. п.<br><small>Факт '+fmt(p.discount)+'%</small></span></div>'
+ }).join('')||'Нет значений за период проверки'
+}
+function chosenFeatures(){
+ const ui=view(),all=current.items.map(i=>i.feature)
+ return ui.report===null?all.slice(0,10):ui.report.filter(f=>all.includes(f))
+}
+function drawFeatures(){
+ const picked=chosenFeatures()
+ $('flist').innerHTML=current.items.map(i=>'<label class="inline"><input type="checkbox" value="'+esc(i.feature)+'"'+(picked.includes(i.feature)?' checked':'')+'> '+esc(label(i.feature))+'</label>').join('')
+ $('fsum').textContent='Факторы: '+(view().report===null?'топ-10':'выбрано '+picked.length)
+}
+async function downloadReport(){
+ const ui=view(),features=chosenFeatures()
+ $('dlstate').textContent='Готовлю…'
+ try{
+  const r=await fetch('/api/report',{method:'POST',headers:{'X-Ozon-ML':'1'},body:JSON.stringify({demo,shop:ui.shop,groups:ui.groups,skus:ui.skus,features,
+   labels:Object.fromEntries(features.map(f=>[f,label(f)])),separate:$('separate').checked,together:$('together').checked})})
+  if(!r.ok)throw Error((await r.json()).error||'Ошибка запроса')
+  const a=document.createElement('a')
+  a.href=URL.createObjectURL(await r.blob())
+  const lat={А:'A',В:'B',Е:'E',К:'K',М:'M',Н:'H',О:'O',Р:'P',С:'C',Т:'T',Х:'X'}
+  a.download='ozon_ml_'+[...ui.shop].map(c=>/[\w-]/.test(c)?c:lat[c.toUpperCase()]||'_').join('')+'_'+data.last.started.slice(0,10)+'.csv'
+  document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),1000)
+  $('dlstate').textContent=''
+ }catch(e){$('dlstate').textContent=e.message}
 }

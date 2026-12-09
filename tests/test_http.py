@@ -36,5 +36,22 @@ class HttpTest(unittest.TestCase):
                     self.assertEqual(len(json.loads(demo["last"]["top10"])),10)
                     self.assertEqual(len(demo["predictions"]),32)
                     self.assertIsNone(json.loads(call("/api/state"))["last"])
+                    grp = next(c["grp"] for c in demo["catalog"] if c["grp"])
+                    sku = next(c["sku"] for c in demo["catalog"] if c["grp"]!=grp)
+                    shop = demo["catalog"][0]["shop"]
+                    whole = json.loads(call("/api/explore",{"demo":True,"shop":shop,"feature":"age"}))
+                    some = json.loads(call("/api/explore",{"demo":True,"shop":shop,"groups":[grp],
+                                                          "skus":[sku],"feature":"age"}))
+                    self.assertEqual((whole["feature"],some["feature"]),("age","age"))
+                    self.assertLess(0,some["units"])
+                    self.assertLess(some["units"],whole["units"])
+                    text = call("/api/report",{"demo":True,"shop":shop,"groups":[grp],"skus":[sku],
+                                               "features":["age"],"labels":{"age":"День партии"}}).decode("utf-8")
+                    self.assertTrue(text.startswith("\ufeff"))
+                    lines = text.splitlines()
+                    self.assertIn("День партии",text)
+                    for kind in ("Группа","Товар","Все выбранные"):
+                        self.assertTrue(any(l.startswith("Важность;"+shop+";"+kind+";") for l in lines),kind)
+                    self.assertTrue(any(l.startswith("Прогноз;") for l in lines))
                 finally:
                     server.shutdown()

@@ -67,19 +67,27 @@ def train(db,x,cols,run,today,cfg):
     for shop, shop_rows in te.groupby("shop",observed=True):
         groups = shop_rows.groupby("group_key",observed=True)
         for group,part in [("",shop_rows),*groups]:
-            for c in cols:
-                values = sh.loc[part.index,c]
-                mag = mean(values.abs(),part.units)
-                if mag<.00001:
-                    continue
-                direction = "зависит от значения"
-                if not isinstance(part[c].dtype,pd.CategoricalDtype):
-                    corr = part[c].corr(values,method="spearman") if part[c].nunique()>1 and values.nunique()>1 else 0
-                    if abs(corr)>.25:
-                        direction = "выше → больше" if corr>0 else "выше → меньше"
+            for r in importance(part,sh.loc[part.index],cols):
                 db.execute("INSERT INTO ml_importance VALUES(?,?,?,?,?,?)",
-                           (run,str(shop),str(group),c,mag,direction))
+                           (run,str(shop),str(group),r["feature"],r["magnitude"],r["direction"]))
     return model,te,sh
+
+
+def importance(part,sh,cols):
+    """Средний по штукам модуль вклада и направление связи, по убыванию."""
+    out = []
+    for c in cols:
+        values = sh[c]
+        mag = mean(values.abs(),part.units)
+        if mag<.00001:
+            continue
+        direction = "зависит от значения"
+        if not isinstance(part[c].dtype,pd.CategoricalDtype):
+            corr = part[c].corr(values,method="spearman") if part[c].nunique()>1 and values.nunique()>1 else 0
+            if abs(corr)>.25:
+                direction = "выше → больше" if corr>0 else "выше → меньше"
+        out.append(dict(feature=c,magnitude=mag,direction=direction))
+    return sorted(out,key=lambda r:-r["magnitude"])
 
 
 def results(db,run):
