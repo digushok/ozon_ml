@@ -46,3 +46,12 @@ class TestPipeline(unittest.TestCase):
                               VALUES('X','FBO',1,'2026-09-01',?,?,100,?)""",(status,q,cp))
             r = db.execute(features.ORDERS,(str(self.today),)).fetchone()
             self.assertEqual(r[3:5],(4,15))
+
+    def test_exact_unit_median(self):
+        import pandas as pd
+        x = pd.DataFrame(dict(shop=["A"]*3,age=[1]*3,day=pd.date_range("2026-01-01",periods=3)))
+        lines = pd.DataFrame(dict(shop=["A"]*4,age=[1]*4,
+            day=["2026-01-01"]*3+["2026-01-02"],paid=[60,75,90,85],units=[4,3,3,20]))
+        y = features.historical_curve(x,lines)
+        self.assertTrue(pd.isna(y[0]))
+        self.assertEqual(list(y[1:]),[25,15])
