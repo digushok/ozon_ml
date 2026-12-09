@@ -138,6 +138,15 @@ def load_points(db,run,shop):
     return value
 
 
+UNUSED = "не используется моделью"
+
+
+def with_unused(items,cols):
+    """Признаки без вклада тоже показываем, в конце списка: иначе не видно, что они есть."""
+    used = {i["feature"] for i in items}
+    return items+[dict(feature=c,magnitude=0.,direction=UNUSED) for c in cols if c not in used]
+
+
 def coverage(part):
     """Доля штук с известным значением признака, %."""
     w = part.units.sum()
@@ -156,7 +165,7 @@ def analyze(db,run,shop,groups,skus,feature=None):
     if base.empty or not m.any():
         return dict(items=[],bins=[],feature=feature,units=0,rows=0)
     part = x[m].assign(units=base.units[m])
-    items = importance(part,sh[m],list(sh.columns))
+    items = with_unused(importance(part,sh[m],list(sh.columns)),list(sh.columns))
     fill = coverage(part)
     for i in items:
         i["filled"] = fill[i["feature"]]
@@ -215,7 +224,7 @@ def report(db,run,shop,groups,skus,features,labels,separate=True,together=True,d
         fill = coverage(part)
         chosen = [f for f in features if f in sh.columns] or list(items)[:10]
         for f in chosen:
-            i = items.get(f,dict(magnitude=0.,direction=""))
+            i = items.get(f,dict(magnitude=0.,direction=UNUSED))
             name = labels.get(f,f)
             w.writerow(["Важность",shop,kind,grp,sku,name,number(i["magnitude"]),i["direction"],
                         "","","","","","",number(fill.get(f,0.))])
