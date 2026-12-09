@@ -1,0 +1,19 @@
+# Аналитика Ozon на OMV (Compose-плагин). Порядок установки — в server/README.md.
+services:
+  ozon_ml:
+    image: ghcr.io/digushok/ozon_ml:latest
+    container_name: ozon_ml
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8770:8765"
+    environment:
+      TZ: Europe/Moscow
+    volumes:
+      - ${CONFIG_ROOT:?CONFIG_ROOT}/ozon_ml/data:/data
+      - ${CONFIG_ROOT:?CONFIG_ROOT}/ozon_data/data:/ozon_data:ro
+    mem_limit: 1536m
+    cpus: 3.0
+    stop_grace_period: 60s
+    logging:
+      driver: json-file
+      options: { max-size: "5m", max-file: "3" }

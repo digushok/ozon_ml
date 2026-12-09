@@ -1,0 +1,226 @@
+import json
+import os
+import sqlite3
+import subprocess
+import sys
+import threading
+import time
+import traceback
+from contextlib import contextmanager, closing
+from datetime import datetime, timezone, timedelta
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+from version import VERSION
+
+ROOT = Path(__file__).resolve().parent
+DATA = Path(os.getenv("DATA_DIR", ROOT/"data"))
+DEFAULT = dict(path="/ozon_data/ozon.db", at="08:00", days=90, gain=10)
+LOCK = threading.Lock()
+MSK = timezone(timedelta(hours=3))
+STATUS = "Ожидание расписания"
+
+
+def now():
+    return datetime.now(MSK)
+
+
+@contextmanager
+def local():
+    DATA.mkdir(parents=True, exist_ok=True)
+    with closing(sqlite3.connect(DATA/"ml.db", timeout=20)) as db, db:
+        db.row_factory = sqlite3.Row
+        yield db
+
+
+def init():
+    with local() as db:
+        db.executescript("""
+        CREATE TABLE IF NOT EXISTS settings(id INTEGER PRIMARY KEY, value TEXT);
+        CREATE TABLE IF NOT EXISTS ml_runs(id INTEGER PRIMARY KEY, started TEXT, duration REAL,
+          source TEXT, status TEXT, error TEXT, rows INTEGER, features INTEGER, path TEXT, version TEXT);
+        UPDATE ml_runs SET status='error',error='Запуск прерван' WHERE status='running';
+        """)
+
+
+def config(db):
+    row = db.execute("SELECT value FROM settings WHERE id=1").fetchone()
+    return json.loads(row[0]) if row else DEFAULT.copy()
+
+
+def worker(run):
+    import features
+    with local() as db:
+        row = db.execute("SELECT * FROM ml_runs WHERE id=?", (run,)).fetchone()
+        cfg = config(db)
+        today = datetime.fromisoformat(row["started"]).date()
+        if row["source"]=="demo":
+            import demo
+            with closing(sqlite3.connect(":memory:")) as src:
+                demo.generate(src,today)
+                process(db,src,run,today,cfg)
+        else:
+            with features.snapshot(row["path"],DATA) as src:
+                process(db,src,run,today,cfg)
+
+
+def process(db,src,run,today,cfg):
+    from features import frame
+    x,cols = frame(src,today)
+    db.execute("UPDATE ml_runs SET rows=?,features=?,status='ok' WHERE id=?",
+               (int(x.target.count()),len(cols),run))
+
+
+def execute(run):
+    start = time.monotonic()
+    error = None
+    try:
+        job = subprocess.run([sys.executable,str(ROOT/"app.py"),str(run)],
+                             capture_output=True,timeout=300,encoding="utf-8",errors="replace")
+        if job.returncode:
+            error = job.stderr.strip().splitlines()[-1][:400] if job.stderr.strip() else "Процесс остановлен. Проверьте память."
+    except subprocess.TimeoutExpired:
+        error = "Расчёт занял больше пяти минут"
+    except Exception as exc:
+        error = str(exc)
+    finally:
+        try:
+            with local() as db:
+                db.execute("""UPDATE ml_runs SET duration=?,error=?,
+                    status=CASE WHEN ? IS NULL THEN status ELSE 'error' END WHERE id=?""",
+                    (round(time.monotonic()-start,1),error,error,run))
+        finally:
+            LOCK.release()
+
+
+def start(kind):
+    if not LOCK.acquire(False):
+        raise ValueError("Расчёт уже идёт")
+    try:
+        with local() as db:
+            run = db.execute("""INSERT INTO ml_runs(started,source,status,path,version)
+                 VALUES(?,?,'running',?,?)""",(now().isoformat(timespec="seconds"),kind,
+                 config(db)["path"] if kind!="demo" else "",VERSION)).lastrowid
+        threading.Thread(target=execute,args=(run,),daemon=True).start()
+    except Exception:
+        LOCK.release()
+        raise
+
+
+def ready(src, day):
+    shops = {r[0] for r in src.execute("SELECT DISTINCT shop FROM sku_groups")}
+    done = {r[0] for r in src.execute("""SELECT s.shop FROM snapshot_slots s JOIN runs r USING(run_id)
+        WHERE s.kind='daily' AND substr(s.slot,1,10)=? AND s.status IN ('ok','partial')
+        AND r.status IN ('ok','partial') AND date(r.finished_at,'+3 hours')=?""",(day,day))}
+    return bool(done) and shops <= done
+
+
+def tick():
+    t = now()
+    day = str(t.date())
+    with local() as db:
+        cfg = config(db)
+        if t.strftime("%H:%M") < cfg["at"]:
+            return "Следующая проверка в "+cfg["at"]+" МСК"
+        if db.execute("""SELECT 1 FROM ml_runs WHERE substr(started,1,10)=?
+            AND (source='auto' OR (source='manual' AND status='ok')) AND path=?""",
+            (day,cfg["path"])).fetchone():
+            return "Сегодня запуск уже был"
+    from features import source
+    with source(cfg["path"]) as src:
+        if not ready(src,day):
+            return "Ждём завершения ежедневного сбора по магазинам"
+    start("auto")
+    return "Автоматический запуск"
+
+
+def scheduler():
+    global STATUS
+    while True:
+        try:
+            STATUS = tick()
+        except sqlite3.Error as exc:
+            STATUS = "Проверьте доступ к ozon.db · "+str(exc)
+        except Exception as exc:
+            STATUS = str(exc)
+        time.sleep(60)
+
+
+def state(demo):
+    with local() as db:
+        cfg = config(db)
+        runs = [dict(r) for r in db.execute("SELECT * FROM ml_runs ORDER BY id DESC LIMIT 50")]
+        last = db.execute("""SELECT * FROM ml_runs WHERE status='ok' AND path=? AND version=?
+                           ORDER BY id DESC LIMIT 1""",("" if demo else cfg["path"],VERSION)).fetchone()
+        out = dict(config=cfg,version=VERSION,runs=runs,busy=LOCK.locked(),status=STATUS,
+                   last=dict(last) if last else None)
+        return out
+
+
+class Handler(BaseHTTPRequestHandler):
+    def reply(self, obj, code=200, mime="application/json"):
+        body = obj if isinstance(obj,bytes) else json.dumps(obj,allow_nan=False).encode()
+        self.send_response(code)
+        self.send_header("Content-Type",mime+"; charset=utf-8")
+        self.send_header("Content-Length",str(len(body)))
+        self.send_header("Cache-Control","no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        files = {"/":("index.html","text/html"),"/style.css":("style.css","text/css"),
+                 "/app.js":("app.js","text/javascript")}
+        if self.path in files:
+            name,mime = files[self.path]
+            return self.reply((ROOT/"static"/name).read_bytes(),mime=mime)
+        if self.path == "/api/ping":
+            return self.reply({"version":VERSION})
+        if self.path in ("/api/state","/api/demo"):
+            return self.reply(state(self.path.endswith("demo")))
+        self.send_error(404)
+
+    def do_POST(self):
+        try:
+            if self.headers.get("X-Ozon-ML") != "1":
+                return self.send_error(403)
+            size = int(self.headers.get("Content-Length","0"))
+            if not 0<size<=4096:
+                raise ValueError("Неверный размер запроса")
+            data = json.loads(self.rfile.read(size))
+            if self.path=="/api/config":
+                path = Path(data["path"])
+                if not path.is_absolute() or path.suffix!=".db" or path.resolve()==(DATA/"ml.db").resolve():
+                    raise ValueError("Укажите полный путь к базе Статистики")
+                at = datetime.strptime(data["at"],"%H:%M").strftime("%H:%M")
+                days,gain = int(data["days"]),float(data["gain"])
+                if not 1<=days<=3650 or not 0<=gain<=100:
+                    raise ValueError("Проверьте пороги")
+                with LOCK_CONFIG(), local() as db:
+                    db.execute("REPLACE INTO settings VALUES(1,?)",
+                               (json.dumps(dict(path=str(path),at=at,days=days,gain=gain)),))
+            elif self.path=="/api/start":
+                start("demo" if data.get("demo") else "manual")
+            else:
+                return self.send_error(404)
+            self.reply({"ok":True})
+        except (ValueError,TypeError,KeyError,AttributeError) as exc:
+            self.reply({"error":str(exc)},400)
+
+
+@contextmanager
+def LOCK_CONFIG():
+    if not LOCK.acquire(False):
+        raise ValueError("Дождитесь окончания расчёта")
+    try:
+        yield
+    finally:
+        LOCK.release()
+
+
+if __name__=="__main__":
+    if len(sys.argv)>1:
+        worker(int(sys.argv[1]))
+    else:
+        init()
+        threading.Thread(target=scheduler,daemon=True).start()
+        ThreadingHTTPServer((os.getenv("HOST","127.0.0.1"),int(os.getenv("PORT",8765))),Handler).serve_forever()

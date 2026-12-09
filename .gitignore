@@ -1,0 +1,7 @@
+data/
+*.db*
+__pycache__/
+.env
+.venv/
+work/
+outputs/
