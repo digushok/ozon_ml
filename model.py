@@ -1,4 +1,4 @@
-"""Проверка на последних 28 завершённых днях, прогноз на один шаг."""
+"""Проверка на последних 28 завершённых днях по неделям, прогноз на один шаг."""
 import numpy as np
 import pandas as pd
 
@@ -12,6 +12,9 @@ CREATE TABLE IF NOT EXISTS ml_metrics(
 CREATE TABLE IF NOT EXISTS ml_segments(
  run_id INTEGER, seq INTEGER, segment TEXT, units INTEGER, mae REAL, curve REAL, lag REAL, bias REAL,
  PRIMARY KEY(run_id,seq));
+CREATE TABLE IF NOT EXISTS ml_weeks(
+ run_id INTEGER, mode TEXT, seq INTEGER, label TEXT, date_from TEXT, date_to TEXT, units INTEGER,
+ mae REAL, lag REAL, curve REAL, base REAL, PRIMARY KEY(run_id,mode,seq));
 CREATE TABLE IF NOT EXISTS ml_importance(
  run_id INTEGER, shop TEXT, grp TEXT, feature TEXT, magnitude REAL, direction TEXT,
  PRIMARY KEY(run_id,shop,grp,feature));
@@ -58,6 +61,61 @@ def mean(a,w):
     return float(np.average(a,weights=w))
 
 
+WEEKS = 4
+
+
+def weeks(end,n=WEEKS):
+    """Недели проверки подряд до вчерашнего дня включительно: [начало, конец)."""
+    return [(end-pd.Timedelta(days=7*(n-k)),end-pd.Timedelta(days=7*(n-k-1))) for k in range(n)]
+
+
+def rolling(valid,cols,mode,end,shap=False,minimum=30):
+    """Каждая неделя проверяется моделью, обученной на всех днях до её начала."""
+    pred = pd.Series(np.nan,index=valid.index)
+    parts,model = [],None
+    for a,b in weeks(end):
+        tr = valid[valid.day<a]
+        te = valid[(valid.day>=a)&(valid.day<b)]
+        if te.empty or len(tr)<minimum:
+            continue
+        model = Model(tr,cols,mode)
+        pred.loc[te.index] = model.predict(te)
+        if shap:
+            parts.append(contributions(model.booster,te,cols))
+    sh = pd.concat(parts) if parts else pd.DataFrame(columns=cols,dtype=float)
+    return pred,sh,model
+
+
+def week_rows(te,pred,end,baselines):
+    """Ошибка по каждой неделе, за все недели и отдельно по дням распродаж Озона."""
+    out = []
+    def row(label,m,a=None,b=None):
+        if not m.any():
+            return
+        w,y = te.units[m],te.target[m]
+        vals = {k:(mean(np.abs(v[m]-y),w) if v is not None else None) for k,v in baselines.items()}
+        out.append(dict(label=label,date_from=a,date_to=b,units=int(w.sum()),
+                        mae=mean(np.abs(pred[m]-y),w),**vals))
+    for a,b in weeks(end):
+        m = ((te.day>=a)&(te.day<b)).to_numpy()
+        last = b-pd.Timedelta(days=1)
+        row(a.strftime("%d.%m")+"–"+last.strftime("%d.%m"),m,str(a.date()),str(last.date()))
+    have = pred.notna().to_numpy()
+    row("Все недели",have)
+    if "sale" in te:
+        sale = (te.sale>0).to_numpy()
+        row("Дни распродаж Озона",have&sale)
+        row("Без распродаж",have&~sale)
+    return out
+
+
+def save_weeks(db,run,mode,rows):
+    db.executemany("""INSERT INTO ml_weeks(run_id,mode,seq,label,date_from,date_to,units,mae,lag,curve,base)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
+        [(run,mode,i,r["label"],r["date_from"],r["date_to"],r["units"],r["mae"],
+          r.get("lag"),r.get("curve"),r.get("base")) for i,r in enumerate(rows)])
+
+
 # Признаки уровня магазина: одинаковы у всех товаров магазина в один день.
 SHOPWIDE = ("recent","shop_review_avg")
 
@@ -75,6 +133,8 @@ def segments(te,pred,fallback):
            ("Всплеск скидки магазина (+5 п. п. к 28 дням)",(shop_day>=te.recent.to_numpy()+5)),
            ("Без всплеска",~(shop_day>=te.recent.to_numpy()+5)),
            ("Хвост: цена ниже 70% первой продажи",(te.ratio<.7).to_numpy())]
+    if "sale" in te:
+        out += [("Дни распродаж Озона",(te.sale>0).to_numpy()),("Без распродаж",~(te.sale>0).to_numpy())]
     cats = te.category.astype("string")
     for cat in cats.dropna().value_counts().index[:4]:
         mine = (cats==cat).fillna(False).to_numpy()
@@ -97,15 +157,17 @@ def train(db,x,cols,run,today,cfg):
         if name not in have:
             db.execute("ALTER TABLE ml_metrics ADD COLUMN "+name+" REAL")
     end = pd.Timestamp(today)
-    cutoff = end-pd.Timedelta(days=28)
+    cutoff = end-pd.Timedelta(days=7*WEEKS)
     valid = x[x.target.notna() & (x.day<end)]
     tr = valid[valid.day<cutoff]
     te = valid[valid.day>=cutoff].copy()
     if len(tr)<30 or te.empty:
         raise ValueError("Нужно минимум 30 строк до последних четырёх недель и продажи в период проверки")
     mode = cfg.get("target","level")
-    model = Model(tr,cols,mode)
-    pred = model.predict(te)
+    # Скользящая проверка: каждая из четырёх недель — моделью, обученной на всём до неё.
+    pred,sh,model = rolling(valid,cols,mode,end,shap=True)
+    pred = pred.loc[te.index].to_numpy()
+    sh = sh.loc[te.index]
     w = te.units
     def mae(y):
         return mean(np.abs(te.target-y),w)
@@ -119,12 +181,12 @@ def train(db,x,cols,run,today,cfg):
     flag = int(days<cfg["days"] or gain<cfg["gain"] or best==0 or score>=best)
     batches = len(te.dropna(subset=["age","group_key"])[["shop","group_key"]].drop_duplicates())
     # Проверка: сколько точности дают «Скидка вчера» и признаки уровня магазина.
-    def without(drop):
+    def without(drop,kind=mode):
         keep = [c for c in cols if c not in drop]
-        return mae(Model(tr,keep,mode).predict(te))
+        return mae(rolling(valid,keep,kind,end)[0].loc[te.index].to_numpy())
     no_lag = without({"lag","lag_gap"})
     no_shop = without({c for c in cols if c in SHOPWIDE or c.startswith("effect_")})
-    other = mae(Model(tr,cols,"change" if mode=="level" else "level").predict(te))
+    other = without(set(),"change" if mode=="level" else "level")
     by_mode = {mode:score,("change" if mode=="level" else "level"):other}
     db.execute("""INSERT INTO ml_metrics(run_id,mae,curve,lag,gain,preliminary,days,batches,history,
                test_from,test_to,units,curve_coverage,lag_coverage,bias,no_lag,no_shop,mae_level,mae_change)
@@ -135,8 +197,9 @@ def train(db,x,cols,run,today,cfg):
                 by_mode["level"],by_mode["change"]))
     db.executemany("INSERT INTO ml_segments VALUES(?,?,?,?,?,?,?,?)",
                    [(run,i,*r) for i,r in enumerate(segments(te,pred,fallback))])
+    save_weeks(db,run,"forecast",week_rows(te,pd.Series(pred,index=te.index),end,
+               dict(lag=te.lag.fillna(fallback),curve=te.curve.fillna(fallback))))
     te["pred"] = pred
-    sh = contributions(model.booster,te,cols)
     for shop, shop_rows in te.groupby("shop",observed=True):
         groups = shop_rows.groupby("group_key",observed=True)
         for group,part in [("",shop_rows),*groups]:
@@ -166,6 +229,11 @@ def importance(part,sh,cols):
 def results(db,run):
     metrics = dict(db.execute("SELECT * FROM ml_metrics WHERE run_id=?",(run,)).fetchone())
     items = [dict(r) for r in db.execute("SELECT * FROM ml_importance WHERE run_id=? ORDER BY magnitude DESC",(run,))]
-    parts = [dict(r) for r in db.execute("SELECT * FROM ml_segments WHERE run_id=? ORDER BY seq",(run,))] \
-        if db.execute("SELECT 1 FROM sqlite_master WHERE name='ml_segments'").fetchone() else []
-    return dict(metrics=metrics,items=items,segments=parts)
+    def table(name,query):
+        return [dict(r) for r in db.execute(query,(run,))] \
+            if db.execute("SELECT 1 FROM sqlite_master WHERE name=?",(name,)).fetchone() else []
+    parts = table("ml_segments","SELECT * FROM ml_segments WHERE run_id=? ORDER BY seq")
+    rows = table("ml_weeks","SELECT * FROM ml_weeks WHERE run_id=? ORDER BY mode,seq")
+    return dict(metrics=metrics,items=items,segments=parts,
+                weeks=[r for r in rows if r["mode"]=="forecast"],
+                explain_weeks=[r for r in rows if r["mode"]=="explain"])

@@ -16,7 +16,9 @@ from version import VERSION
 
 ROOT = Path(__file__).resolve().parent
 DATA = Path(os.getenv("DATA_DIR", ROOT/"data"))
-DEFAULT = dict(path="/ozon_data/ozon.db", at="08:00", fallback="12:00", days=90, gain=10, target="level")
+# Новые установки — цель «изменение за сутки». Настройки до 0.7.0 без цели остаются на «скидке дня».
+DEFAULT = dict(path="/ozon_data/ozon.db", at="08:00", fallback="12:00", days=90, gain=10, target="change",
+               sales="11.11, чёрная пятница", batch_words="карта памяти, карты памяти, карты, флеш", explain_skus="")
 LOCK = threading.Lock()
 STOPPING = False
 INTERRUPTED = "Расчёт прерван при остановке сервера"
@@ -52,7 +54,10 @@ def init():
 
 def config(db):
     row = db.execute("SELECT value FROM settings WHERE id=1").fetchone()
-    return {**DEFAULT, **(json.loads(row[0]) if row else {})}
+    saved = json.loads(row[0]) if row else {}
+    if row and "target" not in saved:
+        saved["target"] = "level"
+    return {**DEFAULT, **saved}
 
 
 def worker(run):
@@ -75,6 +80,8 @@ def process(db,src,run,today,cfg):
     from features import frame
     from model import train
     import details
+    import explain
+    cfg = {**DEFAULT,**cfg}
     db.executescript(details.SCHEMA)
     x,cols = frame(src,today,forecast=True)
     is_demo = db.execute("SELECT source FROM ml_runs WHERE id=?",(run,)).fetchone()[0]=="demo"
@@ -87,14 +94,19 @@ def process(db,src,run,today,cfg):
         shops = details.shop_names(src)
         note = " · ".join("Магазин «"+shops.get(s,s)+"» пропущен: идёт сбор в Статистике" for s in busy)
         db.execute("UPDATE ml_runs SET warning=coalesce(warning||' · ','')||? WHERE id=?",(note,run))
+    # Фон Озона и дни распродаж: только для объяснения и срезов проверки, в прогноз не входят.
+    x["background"] = explain.background(x)
+    x["sale"] = explain.sale_column(x,cfg)
     _,te,sh = train(db,x,cols,run,today,cfg)
-    details.dependence(db,run,te,sh)
     details.points(db,run,te,sh)
     details.names(db,run,src)
+    details.dependence(db,run,te,sh)
     details.explain(db,run,today,te,sh)
     if db.execute("SELECT warning FROM ml_runs WHERE id=?",(run,)).fetchone()[0]:
         db.execute("UPDATE ml_metrics SET preliminary=1 WHERE run_id=?",(run,))
     details.forecast(db,x,cols,run,today,is_demo,cfg.get("target","level"))
+    explain.fill(db,run,x[x.day<pd_day(today)],cols+explain.EXTRA)
+    explain.run(db,src,run,x,cols,today,cfg)
     importance = sh.abs().mul(te.units,axis=0).sum()/te.units.sum()
     top = json.dumps(importance.nlargest(10).to_dict(),ensure_ascii=False)
     peak = None
@@ -242,6 +254,25 @@ def selection(data):
     return shop,[str(g) for g in groups],[str(k) for k in skus]
 
 
+def pd_day(day):
+    import pandas as pd
+    return pd.Timestamp(day)
+
+
+def explanation(data):
+    shop,groups,skus = selection(data)
+    import details
+    import explain
+    window = int(data.get("window") or 3)
+    if window not in explain.WINDOWS:
+        raise ValueError("Окно 3 или 7 дней")
+    with local() as db:
+        last = latest(db,bool(data.get("demo")))
+        if not last:
+            raise ValueError("Нет готового расчёта")
+        return explain.analyze(db,last["id"],shop,details.picked(db,last["id"],shop,groups,skus),window)
+
+
 def explore(data):
     shop,groups,skus = selection(data)
     import details
@@ -268,7 +299,7 @@ def download(data):
                  (" · демо" if demo else "")+(" · предварительно" if demo or last["warning"] or (flag and flag[0]) else ""))
         text = details.report(db,last["id"],shop,groups,skus,[str(f) for f in features],
                               {str(k):str(v) for k,v in labels.items()},bool(data.get("separate",True)),
-                              bool(data.get("together",True)),demo,title)
+                              bool(data.get("together",True)),demo,title,int(data.get("window") or 3))
     return text.encode("utf-8")
 
 
@@ -339,17 +370,27 @@ class Handler(BaseHTTPRequestHandler):
                 days,gain = int(data["days"]),float(data["gain"])
                 if not 1<=days<=3650 or not 0<=gain<=100:
                     raise ValueError("Проверьте пороги")
-                target = data.get("target","level")
+                target = data.get("target","change")
                 if target not in ("level","change"):
                     raise ValueError("Неизвестная цель")
+                from features import sale_days
+                sales = str(data.get("sales",DEFAULT["sales"]))[:500]
+                sale_days(sales,[2026])
+                batch_words = str(data.get("batch_words",DEFAULT["batch_words"]))[:500]
+                explain_skus = str(data.get("explain_skus",""))[:2000]
+                if any(not k.strip().isdigit() for k in explain_skus.replace(";",",").split(",") if k.strip()):
+                    raise ValueError("SKU через запятую, только цифры")
                 with config_lock(), local() as db:
                     if db.execute("SELECT 1 FROM sqlite_master WHERE name='ml_predictions'").fetchone():
                         db.execute("UPDATE ml_predictions SET preliminary=1")
                         db.execute("UPDATE ml_metrics SET preliminary=1 WHERE run_id IN (SELECT run_id FROM ml_predictions)")
                     db.execute("REPLACE INTO settings VALUES(1,?)",
-                               (json.dumps(dict(path=str(path),at=at,fallback=fallback,days=days,gain=gain,target=target)),))
+                               (json.dumps(dict(path=str(path),at=at,fallback=fallback,days=days,gain=gain,target=target,
+                                                sales=sales,batch_words=batch_words,explain_skus=explain_skus),ensure_ascii=False),))
             elif self.path=="/api/explore":
                 return self.reply(explore(data))
+            elif self.path=="/api/explain":
+                return self.reply(explanation(data))
             elif self.path=="/api/report":
                 return self.reply(download(data),mime="text/csv",name="ozon_ml_report.csv")
             elif self.path=="/api/start":

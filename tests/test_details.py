@@ -28,9 +28,9 @@ class DetailsTest(unittest.TestCase):
             for demo_mode in (True,False):
                 result = app.state(demo_mode)
                 json.dumps(result,allow_nan=False)
-                self.assertEqual(len(result["predictions"]),32)
+                self.assertEqual(len(result["predictions"]),44)
                 self.assertTrue(all(p["preliminary"]==1 for p in result["predictions"]))
-                self.assertEqual(len({(c["shop"],c["sku"]) for c in result["catalog"]}),16)
+                self.assertEqual(len({(c["shop"],c["sku"]) for c in result["catalog"]}),22)
                 shop = result["catalog"][0]["shop"]
                 self.assertGreater(len(app.explore(dict(demo=demo_mode,shop=shop))["bins"]),0)
                 items = result["changes"]
@@ -121,7 +121,7 @@ class DetailsTest(unittest.TestCase):
                     VALUES(1,?,?,'manual','running',?)""",(app.now().isoformat(),app.DEFAULT["path"],app.VERSION))
                 app.process(db,source,1,app.now().date(),dict(days=200,gain=10,target="change"))
                 values = [r[0] for r in db.execute("SELECT discount_pct FROM ml_predictions")]
-                self.assertEqual(len(values),32)
+                self.assertEqual(len(values),44)
                 self.assertTrue(all(0<=v<=60 for v in values))
 
     def test_missing_values_bin(self):

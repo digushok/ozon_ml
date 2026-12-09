@@ -24,7 +24,7 @@ class ModelTest(unittest.TestCase):
             self.assertLess(m["mae"],1.5)
             self.assertIn(sh.abs().mean().idxmax(),["price","ratio"])
             self.assertGreater(m["gain"],10)
-            self.assertEqual(len(te),28*16)
+            self.assertEqual(len(te),28*22)
             self.assertEqual(te.day.min().date(),today-datetime.timedelta(days=28))
 
     def test_change_target(self):

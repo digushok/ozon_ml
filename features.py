@@ -1,6 +1,8 @@
 """Только завершённые московские дни. Белый список входов модели."""
 from contextlib import closing, contextmanager
+from datetime import date, timedelta
 from pathlib import Path
+import re
 import sqlite3
 import tempfile
 
@@ -33,6 +35,50 @@ def snapshot(path, folder):
             db.backup(copy, pages=512, sleep=.1)
         with source(file) as db:
             yield db
+
+
+# Календарь распродаж Озона: известен заранее, в прогнозную модель не входит.
+DEFAULT_SALES = "11.11, чёрная пятница"
+
+
+def sale_days(spec, years):
+    """Дни распродаж из строки настроек: «ДД.ММ», «ДД.ММ–ДД.ММ», «ДД.ММ.ГГГГ», «чёрная пятница»
+    (последняя пятница ноября и ещё 3 дня). Даты без года повторяются каждый год."""
+    out = set()
+    for token in re.split(r"[,;\n]+", spec or ""):
+        t = token.strip().lower().replace("ё", "е")
+        if not t:
+            continue
+        if t in ("черная пятница", "чп", "black friday"):
+            for y in years:
+                d = date(y, 11, 30)
+                while d.weekday() != 4:
+                    d -= timedelta(days=1)
+                out |= {d+timedelta(days=i) for i in range(4)}
+            continue
+        m = re.fullmatch(r"(\d{1,2})\.(\d{1,2})(?:\.(\d{4}))?(?:\s*[-–—]\s*(\d{1,2})\.(\d{1,2})(?:\.(\d{4}))?)?", t)
+        if not m:
+            raise ValueError("Не понимаю день распродажи «"+token.strip()+"». Пишите ДД.ММ, ДД.ММ–ДД.ММ или «чёрная пятница».")
+        a, b, ya, c, e, yb = m.groups()
+        for y in ([int(ya)] if ya else years):
+            try:
+                first = date(y, int(b), int(a))
+                last = date(int(yb) if yb else y, int(e), int(c)) if c else first
+            except ValueError:
+                raise ValueError("Нет такой даты: «"+token.strip()+"»")
+            if last < first:
+                last = date(last.year+1, last.month, last.day)
+            out |= {first+timedelta(days=i) for i in range((last-first).days+1)}
+    return out
+
+
+def sale_flags(days, spec):
+    days = pd.to_datetime(pd.Series(days))
+    if days.dropna().empty:
+        return pd.Series(0., index=days.index)
+    years = range(days.min().year-1, days.max().year+2)
+    sales = {pd.Timestamp(d) for d in sale_days(spec, years)}
+    return days.isin(sales).astype(float)
 
 
 KEY = ["shop", "sku"]
