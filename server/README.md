@@ -2,7 +2,7 @@
 
 1. Подготовьте папку ozon_ml/data рядом с ozon_data/data. Оставьте свободное место под временную копию ozon.db.
 2. Проверьте доступ OMV к пакету ghcr.io/digushok/ozon_ml. Для закрытого пакета используйте авторизацию GHCR в OMV.
-3. Services → Compose → Files → Create. Имя ozon_ml. Вставьте [compose.yml](compose.yml). В поле Environment задайте CONFIG_ROOT равным полному пути до общей папки config без завершающего слеша. Можно заменить оба вхождения `${CONFIG_ROOT:?CONFIG_ROOT}` прямо в тексте этим путём.
+3. Services → Compose → Files → Create. Имя ozon_ml. Вставьте [compose.yml](compose.yml).
 4. Save → Apply → Pull → Up. Порт 8770 должен быть доступен только через localhost. Пароля нет.
 5. Один раз добавьте маршрут в уже работающий Tailscale с сетевым режимом хоста. Это только настройка доступа, контейнер приложения запускается через OMV.
 

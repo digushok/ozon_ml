@@ -320,11 +320,13 @@ def generate(db, today, days=154):
             if sku % 2:
                 db.execute("""INSERT INTO discount_batch(shop,group_key,start_date,first_price,category)
                               VALUES(?,?,?,?,?)""",(shop,group,str(start),1000,group.split()[0]))
+            previous_price = 1000
             for i in range((today-start).days):
                 day = str(start+timedelta(days=i))
                 key = (shop,str(sku)+"-"+day)
                 price = rng.randrange(7,15)*100
-                discount = 12 + (price-700)*.025 + (4 if shop=="М2" else 0) + rng.uniform(-.5,.5)
+                discount = 12 + (previous_price-700)*.025 + (4 if shop=="М2" else 0) + rng.uniform(-.5,.5)
+                previous_price = price
                 q = rng.randint(1,5)
                 db.execute("""INSERT INTO hist_posting(shop,posting_number,scheme,status,is_premium,is_ozon_bank)
                               VALUES(?,?,'FBO','delivered',?,?)""",(*key,i%2,i%3==0))

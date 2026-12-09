@@ -72,25 +72,27 @@ def frame(db, today, forecast=False):
         future = x.drop_duplicates(KEY, keep="last")[KEY]
         x = pd.concat([x] + [future.assign(day=pd.Timestamp(today)+pd.Timedelta(days=i))
                              for i in range(2)], ignore_index=True)
-    x = x.merge(read("""SELECT g.shop,g.sku,g.group_key,b.start_date,b.first_price,
+    x = x.merge(read("""SELECT g.shop,g.sku,g.group_key,b.start_date,b.first_sale_date,b.first_price,
                      coalesce(b.category,cast(p.type_id as text)) category
                      FROM sku_groups g LEFT JOIN discount_batch b USING(shop,group_key)
                      LEFT JOIN (SELECT shop,sku,max(type_id) type_id FROM dim_product
                                 GROUP BY shop,sku) p USING(shop,sku)"""), how="left", on=KEY)
     x = x.sort_values(DAY).reset_index(drop=True)
     x["first_price"] = pd.to_numeric(x.first_price,errors="coerce")
-    x["age"] = (x.day-pd.to_datetime(x.start_date)).dt.days
-    x.loc[x.age < 0, "age"] = np.nan
+    # Сведения о старте и первой цене доступны только после соответствующего дня.
+    start = pd.to_datetime(x.start_date)
+    first = pd.to_datetime(x.first_sale_date).fillna(start)
+    x["age"] = (x.day-start).dt.days.where((start<x.day) & (first<x.day))
     x["weekday"] = x.day.dt.dayofweek
-    x["ratio"] = x.price / x.first_price.where(x.first_price > 0)
-    x.loc[x.age.isna(), "ratio"] = np.nan
-    prev = x.groupby(KEY).price.ffill().groupby([x.shop,x.sku]).shift()
-    x["delta"] = 100*(x.price/prev-1)
-    if forecast:
-        mask = x.day >= pd.Timestamp(today)
-        x.loc[mask, "price"] = prev[mask]
-        x.loc[mask, "delta"] = 0
-        x.loc[mask & x.age.notna(), "ratio"] = (x.price/x.first_price.where(x.first_price>0))
+    # Сначала сдвиг внутри магазина и SKU, затем заполнение пропусков.
+    # Строки будущих дат не дают новых наблюдений.
+    past = ["cancel","premium","bank","price"]
+    keys = [x.shop,x.sku]
+    shifted = x.groupby(KEY)[past].shift()
+    x[past] = shifted.groupby(keys).ffill()
+    prior = x.groupby(KEY).price.shift()
+    x["delta"] = 100*(x.price/prior-1)
+    x["ratio"] = (x.price/x.first_price.where(x.first_price>0)).where(x.age.notna())
     lag = x[DAY+["target"]].rename(columns={"target":"lag"})
     lag.day += pd.Timedelta(days=1)
     x = x.merge(lag, on=DAY, how="left")

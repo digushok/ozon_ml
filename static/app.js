@@ -9,7 +9,7 @@ async function api(path,obj){
  return value
 }
 const fmt=x=>Number(x).toLocaleString('ru',{maximumFractionDigits:2})
-const names={shop:'Магазин',sku:'Товар',group_key:'Группа',category:'Категория',color_index_eod:'Цвет индекса',price:'Цена продавца, ₽',delta:'Изменение цены, %',ratio:'Цена к первой продаже',age:'День партии',weekday:'День недели (пн = 0)',cancel:'Доля отмен',premium:'Доля Premium',bank:'Доля карт Ozon',lag:'Скидка вчера, %',recent:'Скидка магазина за 28 дней',curve:'Скидка по возрасту партии',idx_ozon_value_eod:'Индекс цены',ozon_actions:'Акции',stock_available:'Остаток, шт.',stock_clusters:'Кластеры с остатком',ads_expense:'Реклама, ₽',drr_total:'ДРР',position_category:'Позиция',hits_view:'Показы',conv_tocart:'Конверсия',shop_review_avg:'Рейтинг магазина',local_index:'Локальность'}
+const names={shop:'Магазин',sku:'Товар',group_key:'Группа',category:'Категория',color_index_eod:'Цвет индекса',price:'Последняя известная цена, ₽',delta:'Изменение цены, %',ratio:'Цена к первой продаже',age:'День партии',weekday:'День недели (пн = 0)',cancel:'Доля отмен ранее',premium:'Доля Premium ранее',bank:'Доля карт Ozon ранее',lag:'Скидка вчера, %',recent:'Скидка магазина за 28 дней',curve:'Скидка по возрасту партии',idx_ozon_value_eod:'Индекс цены',ozon_actions:'Акции',stock_available:'Остаток, шт.',stock_clusters:'Кластеры с остатком',ads_expense:'Реклама, ₽',drr_total:'ДРР',position_category:'Позиция',hits_view:'Показы',conv_tocart:'Конверсия',shop_review_avg:'Рейтинг магазина',local_index:'Локальность'}
 const events={seller_price:'смены цены',buyer_price:'смены цены покупателя',action_in:'входа в акцию',action_out:'выхода из акции',auto_action:'автоакции',price_index:'изменения индекса',cluster_in:'появления в кластере',cluster_out:'ухода из кластера',stock_low:'низкого остатка',ad_campaign:'смены кампании',ad_bid:'смены ставки',card_fail:'сбоя карточки',returns_unchecked:'непроверенных возвратов',cluster_refused:'отказа кластера',clearance:'распродажи',price_reason:'ручной смены цены',other:'ручного события'}
 const label=k=>names[k]||(k.startsWith('effect_')?'Прошлый эффект после ':'Дней после ')+(events[k.split('_').slice(1).join('_')]||k.split('_').slice(1).join('_'))
 const options=(xs,title)=>[...new Set(xs)].map(x=>'<option value="'+esc(x)+'">'+esc(x||title)+'</option>').join('')
@@ -21,6 +21,25 @@ function report(d){
  '<article><div class="row"><h2>Что важнее всего</h2><div class="row"><select aria-label="Магазин" id="shop">'+options(d.items.map(i=>i.shop))+'</select><select aria-label="Группа" id="grp"></select></div></div><p><small>Средний вклад по модулю, п. п.</small></p><div id="bars"></div></article><div id="details"></div>'+
  '<article><h2>Точность · все магазины</h2><small>'+m.test_from+' — '+m.test_to+' · '+m.days+' дн. с продажами · '+m.batches+' партий · '+fmt(m.units)+' шт.</small><div class="cards">'+
  [['Ошибка модели',m.mae],['По дню партии',m.curve],['Как вчера',m.lag]].map(([t,v])=>'<div>'+t+'<br><strong>'+fmt(v)+' п. п.</strong></div>').join('')+'</div><small>Меньше — лучше. Данные по дню партии есть для '+fmt(m.curve_coverage)+'% штук, за вчера — для '+fmt(m.lag_coverage)+'%. Для пропусков взята средняя скидка магазина за прошлые 28 дней, затем средняя по обучению.</small></article>'
+ if(!demo && d.last.top10){
+  const run=d.last
+  const lines=['Аналитика Ozon '+d.version+' · '+run.started,
+   m.test_from+' — '+m.test_to+' · '+m.units+' шт.',
+   m.preliminary||d.stale?'Предварительно — решения не принимать':'Пороги пройдены',
+   run.warning,'Ошибка модели '+fmt(m.mae)+' п. п.','По дню партии '+fmt(m.curve)+' п. п.',
+   'Как вчера '+fmt(m.lag)+' п. п.','Выигрыш '+fmt(m.gain)+'%',
+   'Расчёт '+(run.duration??'—')+' с · пик памяти процесса '+(run.peak_mib??'—')+' МиБ',
+   'Топ-10 по всем магазинам, средний абсолютный вклад в п. п.',
+   ...Object.entries(JSON.parse(run.top10)).map(([k,v],i)=>(i+1)+'. '+label(k)+' — '+fmt(v))]
+  const summary=lines.filter(Boolean).join('\n')
+  $('result').insertAdjacentHTML('beforeend','<article><details><summary>Отчёт по всем магазинам</summary><pre style="white-space:pre-wrap"></pre></details><button id="copyReport">Скопировать отчёт</button></article>')
+  const pre=$('result').querySelector('pre')
+  pre.textContent=summary
+  $('copyReport').onclick=async()=>{
+   try{await navigator.clipboard.writeText(summary);$('copyReport').textContent='Скопировано'}
+   catch{pre.parentElement.open=true;$('copyReport').textContent='Выделите и скопируйте текст выше'}
+  }
+ }
  $('shop').onchange=()=>{
   $('grp').innerHTML=options(['',...d.items.filter(i=>i.shop===$('shop').value).map(i=>i.grp)],'Все группы')
   $('grp').onchange()
@@ -37,11 +56,11 @@ async function load(){
  try{
  const d=data=await api(demo?'demo':'state')
  $('version').textContent='v'+d.version
- $('status').textContent=(demo?'Демо · вымышленные заказы · ':'')+(d.busy?'Идёт расчёт…':d.status)
+ $('status').textContent=(demo?'Демо · вымышленные заказы · ':'')+(d.busy?'Идёт расчёт… · ':'')+d.status
  $('run').disabled=$('demo').disabled=d.busy
  $('demo').textContent=demo?'Мои данные':'Демо'
  if(!form.dataset.loaded){for(const [k,v] of Object.entries(d.config))form.elements[k].value=v; form.dataset.loaded=1}
- $('runs').innerHTML=d.runs.map(r=>'<div class="entry">'+esc(r.started.slice(0,16).replace('T',' '))+' · '+({auto:'По расписанию',manual:'Вручную',demo:'Демо'})[r.source]+' · <b>'+({running:'В работе',ok:'Готово',error:'Ошибка'})[r.status]+'</b><br><small>'+esc(r.error||((r.rows??'—')+' строк · '+(r.features??'—')+' признаков · '+(r.duration??'—')+' с'))+'</small></div>').join('')||'Запусков пока нет'
+ $('runs').innerHTML=d.runs.map(r=>'<div class="entry">'+esc(r.started.slice(0,16).replace('T',' '))+' · '+({auto:'По расписанию',manual:'Вручную',demo:'Демо'})[r.source]+' · <b>'+({running:'В работе',ok:'Готово',error:'Ошибка'})[r.status]+'</b><br><small>'+esc(r.error||((r.rows??'—')+' строк · '+(r.features??'—')+' признаков · '+(r.duration??'—')+' с'))+(r.peak_mib?' · пик '+fmt(r.peak_mib)+' МиБ':'')+'</small>'+(r.warning?'<p>'+esc(r.warning)+'</p>':'')+'</div>').join('')||'Запусков пока нет'
  report(d)
  if(d.runs[0]?.status==='error' && (d.runs[0].source==='demo')===demo)$('error').textContent='Последний расчёт не удался. См. журнал.'
  if(d.busy)timer=setTimeout(load,1800)
