@@ -29,10 +29,21 @@ def snapshot(path, folder):
 KEY = ["shop", "sku"]
 DAY = KEY + ["day"]
 CATS = ["shop", "sku", "group_key", "category", "color_index_eod"]
-MART = """idx_ozon_value_eod color_index_eod ozon_actions stock_available stock_clusters
+MART = """idx_ozon_value_eod idx_external_value_eod color_index_eod ozon_actions stock_available stock_clusters
 ads_expense drr_total position_category hits_view conv_tocart shop_review_avg local_index""".split()
 BASE = CATS + ["price", "delta", "ratio", "age", "weekday", "cancel", "premium",
-               "bank", "lag", "recent", "curve"] + [x for x in MART if x not in CATS]
+               "bank", "lag", "recent", "curve"] + [x for x in MART if x not in CATS] + \
+       ["comp_ozon_gap", "comp_external_gap", "comp_ozon_change", "comp_external_change"]
+
+# Последний снимок дня с индексом цен. Минимальные цены конкурентов Ozon подбирает сам.
+COMPETITORS = """
+SELECT shop,sku,date_msk day,marketing_seller_price seller,
+ idx_ozon_min_price ozon,idx_external_min_price external
+FROM (SELECT *,row_number() OVER(PARTITION BY shop,sku,date_msk ORDER BY snapshot_at DESC) n
+      FROM snap_price WHERE date_msk<? AND sku IS NOT NULL
+      AND (idx_ozon_min_price>0 OR idx_external_min_price>0))
+WHERE n=1
+"""
 
 ORDERS = """
 WITH lines AS (
@@ -106,6 +117,7 @@ def frame(db, today, forecast=False):
     for col in MART:
         if col not in CATS:
             x[col] = pd.to_numeric(x[col], errors="coerce")
+    x = x.merge(competitors(read(COMPETITORS)), on=DAY, how="left")
     # Строки shop не датированы. Восстанавливаем их медиану из тех же
     # позиций, привязанных к датированным строкам уровня group.
     curve = read("""SELECT i.shop,d.day_n age,i.date_msk day,
@@ -173,6 +185,20 @@ def frame(db, today, forecast=False):
     for c in CATS:
         x[c] = x[c].astype("string").astype("category")
     return x, cols
+
+
+def competitors(snap):
+    """Разрыв с минимальной ценой конкурентов и её изменение. Значения дня доступны со следующего дня."""
+    for c in ["seller","ozon","external"]:
+        snap[c] = pd.to_numeric(snap[c], errors="coerce").where(lambda v: v>0)
+    snap["day"] = pd.to_datetime(snap.day)
+    snap = snap.sort_values(DAY)
+    out = snap[DAY].copy()
+    for c in ["ozon","external"]:
+        out["comp_"+c+"_gap"] = 100*(snap.seller/snap[c]-1)
+        out["comp_"+c+"_change"] = 100*(snap[c]/snap.groupby(KEY)[c].shift()-1)
+    out["day"] += pd.Timedelta(days=1)
+    return out
 
 
 def historical_curve(x,curve):

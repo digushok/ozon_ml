@@ -65,6 +65,33 @@ class TestPipeline(unittest.TestCase):
         self.assertTrue(pd.isna(y[0]))
         self.assertEqual(list(y[1:]),[25,15])
 
+    def test_competitor_prices(self):
+        import pandas as pd
+        snap = pd.DataFrame(dict(shop=["A"]*3+["B"],sku=[1]*4,
+            day=["2026-01-01","2026-01-02","2026-01-03","2026-01-01"],
+            seller=[1100,990,1000,500],ozon=[1000,900,None,0],external=[1000,1100,1250,None]))
+        out = features.competitors(snap).set_index(["shop","day"]).round(6)
+        a = out.loc["A"]
+        self.assertEqual(list(a.index.strftime("%Y-%m-%d")),["2026-01-02","2026-01-03","2026-01-04"])
+        self.assertEqual(list(a.comp_ozon_gap.iloc[:2]),[10,10])
+        self.assertTrue(pd.isna(a.comp_ozon_gap.iloc[2]))
+        self.assertEqual(list(a.comp_external_change.iloc[1:]),[10,round(100*(1250/1100-1),6)])
+        self.assertTrue(pd.isna(out.loc["B"].comp_ozon_gap.iloc[0]))
+
+    def test_today_snapshots_cannot_change_inputs(self):
+        import pandas as pd
+        with closing(sqlite3.connect(self.path)) as db:
+            def inputs():
+                x,cols = features.frame(db,self.today,True)
+                return x.sort_values(features.DAY)[cols].reset_index(drop=True)
+            original = inputs()
+            self.assertGreater(original.comp_ozon_gap.count(),100)
+            db.execute("UPDATE snap_price SET idx_ozon_min_price=1,idx_external_min_price=1 WHERE date_msk>=?",
+                       (str(self.today),))
+            db.execute("""INSERT INTO snap_price(shop,slot,snapshot_at,date_msk,sku,marketing_seller_price,
+                idx_ozon_min_price) VALUES('М1','2026-10-01T23:00','2026-10-01T20:00:00Z','2026-10-01',101,5,1)""")
+            pd.testing.assert_frame_equal(original,inputs())
+
     def test_same_day_orders_cannot_change_inputs(self):
         import pandas as pd
         day = self.today-datetime.timedelta(days=1)
