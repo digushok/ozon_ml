@@ -1,6 +1,9 @@
 """Синтетические данные, типы полей из словаря ozon_data."""
+import math
 from datetime import timedelta
 from random import Random
+
+from features import DEFAULT_SALES, sale_days
 
 SCHEMA = """
 CREATE TABLE event_windows(
@@ -52,6 +55,12 @@ CREATE TABLE sku_groups(
   "offer_id" TEXT,
   "group_key" TEXT,
   "source" TEXT,
+  "collected_at" TEXT);
+CREATE TABLE dim_category(
+  "description_category_id" INTEGER,
+  "category_name" TEXT,
+  "type_id" INTEGER,
+  "type_name" TEXT,
   "collected_at" TEXT);
 CREATE TABLE dim_product(
   "shop" TEXT,
@@ -381,11 +390,23 @@ CREATE TABLE discount_event_effect(
 """
 
 
+# Товары на одной карточке: (SKU, группа, ручная, тип). Ключ-дата — автогруппа «без группы».
+CARDS = [(201, "Регистраторы", "manual", "Видеорегистратор"), (202, "2026-05-10", "auto", "Геймпад"),
+         (203, "Видеоняня 2026", "auto", "Видеоняня")]
+
+
+def wave(day, sales):
+    """Общий фон Озона: медленная волна и +7 п. п. в дни распродаж."""
+    return 2.5*math.sin(day.toordinal()/35*2*math.pi) + (7 if day in sales else 0)
+
+
 def generate(db, today, days=154):
     rng = Random(19)
     rival = Random(23)
     extra = Random(29)
     db.executescript(SCHEMA)
+    sales = sale_days(DEFAULT_SALES, range(today.year-1, today.year+1))
+    first = today - timedelta(days=days)
     for shop in ("Северный", "Южный"):
         for sku in range(101, 109):
             group = ("Флешки" if sku < 105 else "Карты") + " " + str((sku-101)//2+1)
@@ -399,7 +420,8 @@ def generate(db, today, days=154):
                 day = str(start+timedelta(days=i))
                 key = (shop,str(sku)+"-"+day)
                 price = rng.randrange(7,15)*100
-                discount = 12 + (previous_price-700)*.025 + (4 if shop=="Южный" else 0) + rng.uniform(-.5,.5)
+                discount = 12 + (previous_price-700)*.025 + (4 if shop=="Южный" else 0) + rng.uniform(-.5,.5) + \
+                    wave(start+timedelta(days=i), sales)
                 previous_price = price
                 q = rng.randint(1,5)
                 db.execute("""INSERT INTO hist_posting(shop,posting_number,scheme,status,is_premium,is_ozon_bank)
@@ -421,10 +443,11 @@ def generate(db, today, days=154):
                 db.execute("""INSERT INTO mart_daily_sku(shop,sku,date_msk,stock_available,ads_expense,
                              color_index_eod,ozon_actions,content_rating,product_rating,product_reviews,
                              product_reviews_new,seller_price_eod,old_price_eod,min_price_eod,
-                             auto_action_enabled_eod) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                             auto_action_enabled_eod,shop_review_avg) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                            (shop,sku,day,150-i,rng.randint(0,200),"GREEN",i%2,60+(sku%4)*10,
                             None if i<5 else 4.2+(sku%5)/10,i//5,int(i%5==0 and i>0),
-                            price,price*extra.choice([1.5,2,2.5]),price*.8,int(sku%2)))
+                            price,price*extra.choice([1.5,2,2.5]),price*.8,int(sku%2),
+                            trend(start+timedelta(days=i),first)))
                 for hour,share in ((9,rival.uniform(.85,1.1)),(21,rival.uniform(.85,1.1))):
                     db.execute("""INSERT INTO snap_price(shop,slot,snapshot_at,date_msk,sku,price,
                                   marketing_seller_price,idx_ozon_min_price,idx_external_min_price)
@@ -434,9 +457,64 @@ def generate(db, today, days=154):
                 if i%12==0:
                     db.execute("""INSERT INTO events(shop,sku,date_msk,scope,type)
                                   VALUES(?,?,?,'sku','action_in')""",(shop,sku,day))
+    cards(db, today, first, sales)
     db.execute("""INSERT INTO discount_curve(shop,level,group_key,date_msk,day_n,units,ozon_disc_median)
         SELECT i.shop,'group',g.group_key,i.date_msk,
         julianday(i.date_msk)-julianday(b.start_date),sum(quantity),
         avg(100*(1-customer_price/price)) FROM hist_posting_item i JOIN sku_groups g USING(shop,sku)
         JOIN discount_batch b USING(shop,group_key) GROUP BY i.shop,g.group_key,i.date_msk""")
     db.commit()
+
+
+def trend(day, first):
+    """Рейтинг магазина медленно растёт и на скидку не влияет."""
+    return round(4.3 + .003*(day-first).days, 3)
+
+
+def cards(db, today, first, sales):
+    """Товары на одной карточке весь период. Скидку двигают вчерашний индекс цены и акции Озона, плюс фон."""
+    rng = Random(31)
+    for shop in ("Северный", "Южный"):
+        for n, (sku, group, source, kind) in enumerate(CARDS):
+            db.execute("INSERT INTO sku_groups(shop,sku,group_key,source) VALUES(?,?,?,?)", (shop, sku, group, source))
+            db.execute("INSERT INTO dim_product(shop,sku,name,type_id,description_category_id) VALUES(?,?,?,?,1)",
+                       (shop, sku, kind+" "+str(sku), 900+n))
+            if shop == "Северный":
+                db.execute("INSERT INTO dim_category VALUES(1,'Электроника',?,?,NULL)", (900+n, kind))
+            price, comp, actions, stock = 3000+500*n, 3000+500*n, 0, 300
+            idx_prev, act_prev = 1., 0
+            for i in range((today-first).days):
+                d = first+timedelta(days=i)
+                day = str(d)
+                if i % 11 == 5:
+                    price = round(price*rng.choice([.9, .94, 1.06, 1.1]))
+                comp = min(max(comp*rng.uniform(.985, 1.015), price*.85), price*1.15)
+                idx = round(price/comp, 3)
+                if i % 17 == 8:
+                    actions = 1-actions
+                stock = stock-rng.randint(2, 6) if stock > 25 else 300
+                discount = 22+n*3+(3 if shop == "Южный" else 0)+wave(d, sales)-30*(idx_prev-1)+3*act_prev+rng.uniform(-.6, .6)
+                q = rng.randint(2, 6)
+                key = (shop, str(sku)+"-"+day)
+                db.execute("""INSERT INTO hist_posting(shop,posting_number,scheme,status,is_premium,is_ozon_bank)
+                              VALUES(?,?,'FBO','delivered',?,?)""", (*key, i % 2, i % 3 == 0))
+                db.execute("""INSERT INTO hist_posting_item(shop,posting_number,order_number,scheme,status,sku,
+                              date_msk,quantity,price,customer_price,actions) VALUES(?,?,?,'FBO','delivered',?,?,?,?,?,'[]')""",
+                           (*key, key[1], sku, day, q, price, price*(1-discount/100)))
+                color = "GREEN" if idx < .97 else "YELLOW" if idx < 1.05 else "RED"
+                db.execute("""INSERT INTO mart_daily_sku(shop,sku,date_msk,stock_available,stock_clusters,ads_expense,
+                             color_index_eod,idx_ozon_value_eod,ozon_actions,product_rating,product_reviews,product_reviews_new,
+                             seller_price_eod,old_price_eod,min_price_eod,shop_review_avg)
+                             VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                           (shop, sku, day, stock, 6 if stock > 60 else 4, (300, 450, 200, 380)[i//23 % 4]+rng.randint(-20, 20), color, idx,
+                            actions, round(4.5+.1*(i//40 % 3), 1), i//40, int(i % 40 == 20), price, price*1.6, price*.8,
+                            trend(d, first)))
+                for hour in (9, 21):
+                    db.execute("""INSERT INTO snap_price(shop,slot,snapshot_at,date_msk,sku,price,marketing_seller_price,
+                                  idx_ozon_min_price,idx_external_min_price) VALUES(?,?,?,?,?,?,?,?,?)""",
+                               (shop, day+"T%02d:00" % hour, day+"T%02d:00:00Z" % (hour-3), day, sku, price, price,
+                                round(comp), round(comp*1.02)))
+                idx_prev, act_prev = idx, actions
+        db.execute("""INSERT INTO events(shop,scope,sku,group_key,date_msk,type,title,source)
+                      VALUES(?,'sku',201,'Регистраторы',?,'other','Сменили фото карточки','manual')""",
+                   (shop, str(today-timedelta(days=20))))

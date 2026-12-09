@@ -34,7 +34,7 @@ class HttpTest(unittest.TestCase):
                     self.assertEqual(demo["runs"][0]["status"],"ok",demo["runs"])
                     self.assertGreater(demo["last"]["peak_mib"],0)
                     self.assertEqual(len(json.loads(demo["last"]["top10"])),10)
-                    self.assertEqual(len(demo["predictions"]),32)
+                    self.assertEqual(len(demo["predictions"]),44)
                     self.assertIsNone(json.loads(call("/api/state"))["last"])
                     grp = next(c["grp"] for c in demo["catalog"] if c["grp"])
                     sku = next(c["sku"] for c in demo["catalog"] if c["grp"]!=grp)
