@@ -66,7 +66,9 @@ def worker(run):
 
 def process(db,src,run,today,cfg):
     from features import frame
+    from model import train
     x,cols = frame(src,today)
+    train(db,x,cols,run,today,cfg)
     db.execute("UPDATE ml_runs SET rows=?,features=?,status='ok' WHERE id=?",
                (int(x.target.count()),len(cols),run))
 
@@ -154,6 +156,9 @@ def state(demo):
                            ORDER BY id DESC LIMIT 1""",("" if demo else cfg["path"],VERSION)).fetchone()
         out = dict(config=cfg,version=VERSION,runs=runs,busy=LOCK.locked(),status=STATUS,
                    last=dict(last) if last else None)
+        if last:
+            from model import results
+            out.update(results(db,last['id']))
         return out
 
 

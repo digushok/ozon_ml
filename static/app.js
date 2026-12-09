@@ -8,8 +8,29 @@ async function api(path,obj){
  if(!r.ok)throw Error(value.error||'Ошибка запроса')
  return value
 }
+const fmt=x=>Number(x).toLocaleString('ru',{maximumFractionDigits:2})
+const names={shop:'Магазин',sku:'Товар',group_key:'Группа',category:'Категория',color_index_eod:'Цвет индекса',price:'Цена продавца, ₽',delta:'Изменение цены, %',ratio:'Цена к первой продаже',age:'День партии',weekday:'День недели (пн = 0)',cancel:'Доля отмен',premium:'Доля Premium',bank:'Доля карт Ozon',lag:'Скидка вчера, %',recent:'Скидка магазина за 28 дней',curve:'Скидка по возрасту партии',idx_ozon_value_eod:'Индекс цены',ozon_actions:'Акции',stock_available:'Остаток, шт.',stock_clusters:'Кластеры с остатком',ads_expense:'Реклама, ₽',drr_total:'ДРР',position_category:'Позиция',hits_view:'Показы',conv_tocart:'Конверсия',shop_review_avg:'Рейтинг магазина',local_index:'Локальность'}
+const events={seller_price:'смены цены',buyer_price:'смены цены покупателя',action_in:'входа в акцию',action_out:'выхода из акции',auto_action:'автоакции',price_index:'изменения индекса',cluster_in:'появления в кластере',cluster_out:'ухода из кластера',stock_low:'низкого остатка',ad_campaign:'смены кампании',ad_bid:'смены ставки',card_fail:'сбоя карточки',returns_unchecked:'непроверенных возвратов',cluster_refused:'отказа кластера',clearance:'распродажи',price_reason:'ручной смены цены',other:'ручного события'}
+const label=k=>names[k]||'Дней после '+(events[k.slice(6)]||k.slice(6))
+const options=(xs,title)=>[...new Set(xs)].map(x=>'<option value="'+esc(x)+'">'+esc(x||title)+'</option>').join('')
 function report(d){
- $('result').innerHTML=d.last?'<article><h2>Данные готовы</h2>'+d.last.rows+' строк · '+d.last.features+' признаков</article>':'<article><h2>Первый расчёт</h2>Запустите расчёт или откройте демо на вымышленных заказах.</article>'
+ if(!d.last){$('result').innerHTML='<article><h2>Первый расчёт</h2>Нажмите «Обучить сейчас» или «Демо», чтобы посмотреть пример на вымышленных заказах.</article>';return}
+ const m=d.metrics
+ $('result').innerHTML=(m.preliminary||demo?'<div class="notice"><strong>Предварительно — решения не принимать</strong><br>'+(demo?'Демо на вымышленных заказах. ':'')+'Дней с продажами — '+m.history+', нужно '+d.config.days+'. Выигрыш — '+fmt(m.gain)+'%, нужно '+d.config.gain+'%.</div>':'')+
+ '<p>Модель показывает связи, а не причины. Расчёт от '+esc(d.last.started.slice(0,10))+'.</p>'+
+ '<article><div class="row"><h2>Что важнее всего</h2><div class="row"><select aria-label="Магазин" id="shop">'+options(d.items.map(i=>i.shop))+'</select><select aria-label="Группа" id="grp"></select></div></div><p><small>Средний вклад по модулю, п. п.</small></p><div id="bars"></div></article><div id="details"></div>'+
+ '<article><h2>Точность · все магазины</h2><small>'+m.test_from+' — '+m.test_to+' · '+m.days+' дн. с продажами · '+m.batches+' партий · '+fmt(m.units)+' шт.</small><div class="cards">'+
+ [['Ошибка модели',m.mae],['По дню партии',m.curve],['Как вчера',m.lag]].map(([t,v])=>'<div>'+t+'<br><strong>'+fmt(v)+' п. п.</strong></div>').join('')+'</div><small>Меньше — лучше. Данные по дню партии есть для '+fmt(m.curve_coverage)+'% штук, за вчера — для '+fmt(m.lag_coverage)+'%. Для пропусков взята средняя скидка магазина за прошлые 28 дней, затем средняя по обучению.</small></article>'
+ $('shop').onchange=()=>{
+  $('grp').innerHTML=options(['',...d.items.filter(i=>i.shop===$('shop').value).map(i=>i.grp)],'Все группы')
+  $('grp').onchange()
+ }
+ $('grp').onchange=()=>{
+  const rows=d.items.filter(i=>i.shop===$('shop').value&&i.grp===$('grp').value)
+  $('bars').innerHTML=rows.slice(0,10).map(i=>'<div class="factor"><div class="row"><span>'+esc(label(i.feature))+' <small>'+esc(i.direction)+'</small></span><b>'+fmt(i.magnitude)+'</b></div><div class="track"><div style="width:'+100*i.magnitude/rows[0].magnitude+'%"></div></div></div>').join('')||'Нет заметных вкладов'
+  if(typeof details==='function')details(d,rows)
+ }
+ $('shop').onchange()
 }
 async function load(){
  clearTimeout(timer)
