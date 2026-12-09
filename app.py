@@ -16,7 +16,7 @@ from version import VERSION
 
 ROOT = Path(__file__).resolve().parent
 DATA = Path(os.getenv("DATA_DIR", ROOT/"data"))
-DEFAULT = dict(path="/ozon_data/ozon.db", at="08:00", fallback="12:00", days=90, gain=10)
+DEFAULT = dict(path="/ozon_data/ozon.db", at="08:00", fallback="12:00", days=90, gain=10, target="level")
 LOCK = threading.Lock()
 STOPPING = False
 INTERRUPTED = "Расчёт прерван при остановке сервера"
@@ -93,7 +93,7 @@ def process(db,src,run,today,cfg):
     details.explain(db,run,today,te,sh)
     if db.execute("SELECT warning FROM ml_runs WHERE id=?",(run,)).fetchone()[0]:
         db.execute("UPDATE ml_metrics SET preliminary=1 WHERE run_id=?",(run,))
-    details.forecast(db,x,cols,run,today,is_demo)
+    details.forecast(db,x,cols,run,today,is_demo,cfg.get("target","level"))
     importance = sh.abs().mul(te.units,axis=0).sum()/te.units.sum()
     top = json.dumps(importance.nlargest(10).to_dict(),ensure_ascii=False)
     peak = None
@@ -332,12 +332,15 @@ class Handler(BaseHTTPRequestHandler):
                 days,gain = int(data["days"]),float(data["gain"])
                 if not 1<=days<=3650 or not 0<=gain<=100:
                     raise ValueError("Проверьте пороги")
+                target = data.get("target","level")
+                if target not in ("level","change"):
+                    raise ValueError("Неизвестная цель")
                 with config_lock(), local() as db:
                     if db.execute("SELECT 1 FROM sqlite_master WHERE name='ml_predictions'").fetchone():
                         db.execute("UPDATE ml_predictions SET preliminary=1")
                         db.execute("UPDATE ml_metrics SET preliminary=1 WHERE run_id IN (SELECT run_id FROM ml_predictions)")
                     db.execute("REPLACE INTO settings VALUES(1,?)",
-                               (json.dumps(dict(path=str(path),at=at,fallback=fallback,days=days,gain=gain)),))
+                               (json.dumps(dict(path=str(path),at=at,fallback=fallback,days=days,gain=gain,target=target)),))
             elif self.path=="/api/explore":
                 return self.reply(explore(data))
             elif self.path=="/api/report":

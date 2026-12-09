@@ -18,13 +18,32 @@ CREATE TABLE IF NOT EXISTS ml_importance(
 """
 
 
-def fit(x, cols):
+def fit(x, cols, y=None):
     import lightgbm as lgb
     model = lgb.LGBMRegressor(n_estimators=105, learning_rate=.06, num_leaves=15,
         max_depth=6, min_child_samples=12, n_jobs=3, random_state=42,
         max_bin=127, verbosity=-1, force_col_wise=True, deterministic=True)
-    model.fit(x[cols],x.target,sample_weight=x.units)
+    model.fit(x[cols],x.target if y is None else y,sample_weight=x.units)
     return model
+
+
+def base(x,fill):
+    """Опора режима «изменение за сутки»: скидка вчера, иначе магазин за 28 дней, иначе среднее обучения."""
+    return x.lag.fillna(x.recent).fillna(fill).to_numpy()
+
+
+class Model:
+    """Уровень скидки или её изменение к опоре. predict всегда возвращает уровень, %."""
+
+    def __init__(self,x,cols,mode="level",fill=None):
+        self.cols,self.mode = cols,mode
+        self.fill = mean(x.target,x.units) if fill is None else fill
+        y = None if mode=="level" else x.target-base(x,self.fill)
+        self.booster = fit(x,cols,y)
+
+    def predict(self,x):
+        raw = self.booster.predict(x[self.cols])
+        return raw if self.mode=="level" else base(x,self.fill)+raw
 
 
 def contributions(model,x,cols):
@@ -56,6 +75,11 @@ def segments(te,pred,fallback):
            ("Всплеск скидки магазина (+5 п. п. к 28 дням)",(shop_day>=te.recent.to_numpy()+5)),
            ("Без всплеска",~(shop_day>=te.recent.to_numpy()+5)),
            ("Хвост: цена ниже 70% первой продажи",(te.ratio<.7).to_numpy())]
+    cats = te.category.astype("string")
+    for cat in cats.dropna().value_counts().index[:4]:
+        mine = (cats==cat).fillna(False).to_numpy()
+        out += [(str(cat)+": день партии 0–3",mine&(te.age<=3).to_numpy()),
+                (str(cat)+": день партии 4–7",mine&te.age.between(4,7).to_numpy())]
     rows = []
     for name,m in out:
         if not m.any():
@@ -69,7 +93,7 @@ def segments(te,pred,fallback):
 def train(db,x,cols,run,today,cfg):
     db.executescript(SCHEMA)
     have = {r[1] for r in db.execute("PRAGMA table_info(ml_metrics)")}
-    for name in ("bias","no_lag","no_shop"):
+    for name in ("bias","no_lag","no_shop","mae_level","mae_change"):
         if name not in have:
             db.execute("ALTER TABLE ml_metrics ADD COLUMN "+name+" REAL")
     end = pd.Timestamp(today)
@@ -79,8 +103,9 @@ def train(db,x,cols,run,today,cfg):
     te = valid[valid.day>=cutoff].copy()
     if len(tr)<30 or te.empty:
         raise ValueError("Нужно минимум 30 строк до последних четырёх недель и продажи в период проверки")
-    model = fit(tr,cols)
-    pred = model.predict(te[cols])
+    mode = cfg.get("target","level")
+    model = Model(tr,cols,mode)
+    pred = model.predict(te)
     w = te.units
     def mae(y):
         return mean(np.abs(te.target-y),w)
@@ -96,19 +121,22 @@ def train(db,x,cols,run,today,cfg):
     # Проверка: сколько точности дают «Скидка вчера» и признаки уровня магазина.
     def without(drop):
         keep = [c for c in cols if c not in drop]
-        return mae(fit(tr,keep).predict(te[keep]))
-    no_lag = without({"lag"})
+        return mae(Model(tr,keep,mode).predict(te))
+    no_lag = without({"lag","lag_gap"})
     no_shop = without({c for c in cols if c in SHOPWIDE or c.startswith("effect_")})
+    other = mae(Model(tr,cols,"change" if mode=="level" else "level").predict(te))
+    by_mode = {mode:score,("change" if mode=="level" else "level"):other}
     db.execute("""INSERT INTO ml_metrics(run_id,mae,curve,lag,gain,preliminary,days,batches,history,
-               test_from,test_to,units,curve_coverage,lag_coverage,bias,no_lag,no_shop)
-               VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+               test_from,test_to,units,curve_coverage,lag_coverage,bias,no_lag,no_shop,mae_level,mae_change)
+               VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                (run,score,curve,lag,gain,flag,int(te.day.nunique()),batches,days,
                 str(cutoff.date()),str((end-pd.Timedelta(days=1)).date()),int(w.sum()),
-                mean(te.curve.notna(),w)*100,mean(te.lag.notna(),w)*100,mean(pred-te.target,w),no_lag,no_shop))
+                mean(te.curve.notna(),w)*100,mean(te.lag.notna(),w)*100,mean(pred-te.target,w),no_lag,no_shop,
+                by_mode["level"],by_mode["change"]))
     db.executemany("INSERT INTO ml_segments VALUES(?,?,?,?,?,?,?,?)",
                    [(run,i,*r) for i,r in enumerate(segments(te,pred,fallback))])
     te["pred"] = pred
-    sh = contributions(model,te,cols)
+    sh = contributions(model.booster,te,cols)
     for shop, shop_rows in te.groupby("shop",observed=True):
         groups = shop_rows.groupby("group_key",observed=True)
         for group,part in [("",shop_rows),*groups]:

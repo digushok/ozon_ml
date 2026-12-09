@@ -335,6 +335,39 @@ CREATE TABLE discount_recent(
   "ozon_disc_median" REAL,
   "ozon_disc_mean" REAL,
   "collected_at" TEXT);
+CREATE TABLE snap_action(
+  "shop" TEXT,
+  "date_msk" TEXT,
+  "action_id" INTEGER,
+  "title" TEXT,
+  "action_type" TEXT,
+  "date_start" TEXT,
+  "date_end" TEXT,
+  "freeze_date" TEXT,
+  "is_participating" INTEGER,
+  "participating_products_count" INTEGER,
+  "potential_products_count" INTEGER,
+  "discount_type" TEXT,
+  "discount_value" REAL,
+  "is_voucher_action" INTEGER,
+  "with_targeting" INTEGER,
+  "collected_at" TEXT);
+CREATE TABLE snap_action_product(
+  "shop" TEXT,
+  "date_msk" TEXT,
+  "action_id" INTEGER,
+  "product_id" INTEGER,
+  "sku" INTEGER,
+  "action_price" REAL,
+  "price" REAL,
+  "max_action_price" REAL,
+  "marketplace_seller_price" REAL,
+  "min_seller_price" REAL,
+  "current_boost" REAL,
+  "add_mode" TEXT,
+  "is_quarantined" INTEGER,
+  "stock" INTEGER,
+  "collected_at" TEXT);
 CREATE TABLE discount_event_effect(
   "shop" TEXT,
   "type" TEXT,
@@ -351,6 +384,7 @@ CREATE TABLE discount_event_effect(
 def generate(db, today, days=154):
     rng = Random(19)
     rival = Random(23)
+    extra = Random(29)
     db.executescript(SCHEMA)
     for shop in ("М1", "М2"):
         for sku in range(101, 109):
@@ -370,14 +404,27 @@ def generate(db, today, days=154):
                 q = rng.randint(1,5)
                 db.execute("""INSERT INTO hist_posting(shop,posting_number,scheme,status,is_premium,is_ozon_bank)
                               VALUES(?,?,'FBO','delivered',?,?)""",(*key,i%2,i%3==0))
-                db.execute("""INSERT INTO hist_posting_item(shop,posting_number,scheme,status,sku,date_msk,
-                              quantity,price,customer_price) VALUES(?,?,'FBO','delivered',?,?,?,?,?)""",
-                           (*key,sku,day,q,price,price*(1-discount/100)))
+                # Первые два дня партия продаётся без акции, затем — с эластичным бустингом.
+                order = shop+"-"+day if i%7==0 else key[1]
+                db.execute("""INSERT INTO hist_posting_item(shop,posting_number,order_number,scheme,status,sku,
+                              date_msk,quantity,price,customer_price,actions)
+                              VALUES(?,?,?,'FBO','delivered',?,?,?,?,?,?)""",
+                           (*key,order,sku,day,q,price,price*(1-discount/100),
+                            '["Эластичный бустинг"]' if i>=2 else "[]"))
+                if i>=2:
+                    if sku==101:
+                        db.execute("""INSERT INTO snap_action(shop,date_msk,action_id,title,action_type,
+                                      is_participating) VALUES(?,?,1,'Эластичный бустинг','ELASTIC_BOOSTING',1)""",
+                                   (shop,day))
+                    db.execute("""INSERT INTO snap_action_product(shop,date_msk,action_id,sku,current_boost)
+                                  VALUES(?,?,1,?,?)""",(shop,day,sku,extra.choice([5,10,15])))
                 db.execute("""INSERT INTO mart_daily_sku(shop,sku,date_msk,stock_available,ads_expense,
                              color_index_eod,ozon_actions,content_rating,product_rating,product_reviews,
-                             product_reviews_new) VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
+                             product_reviews_new,seller_price_eod,old_price_eod,min_price_eod,
+                             auto_action_enabled_eod) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                            (shop,sku,day,150-i,rng.randint(0,200),"GREEN",i%2,60+(sku%4)*10,
-                            None if i<5 else 4.2+(sku%5)/10,i//5,int(i%5==0 and i>0)))
+                            None if i<5 else 4.2+(sku%5)/10,i//5,int(i%5==0 and i>0),
+                            price,price*extra.choice([1.5,2,2.5]),price*.8,int(sku%2)))
                 for hour,share in ((9,rival.uniform(.85,1.1)),(21,rival.uniform(.85,1.1))):
                     db.execute("""INSERT INTO snap_price(shop,slot,snapshot_at,date_msk,sku,price,
                                   marketing_seller_price,idx_ozon_min_price,idx_external_min_price)

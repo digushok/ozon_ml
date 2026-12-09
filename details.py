@@ -9,7 +9,7 @@ import numpy as np
 import pandas as pd
 
 from features import CATS
-from model import fit, importance, mean
+from model import Model, importance, mean
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS ml_dependence(
@@ -203,7 +203,9 @@ def report(db,run,shop,groups,skus,features,labels,separate=True,together=True,d
         w.writerow(["Модель",number(m["mae"]),"Как вчера",number(m["lag"]),"По дню партии",number(m["curve"]),
                     "Выигрыш, %",number(m["gain"])]+
                    (["Смещение модели",number(m["bias"]),"Модель без «Скидки вчера»",number(m["no_lag"]),
-                     "Модель без признаков магазина",number(m["no_shop"])] if "no_lag" in keys else []))
+                     "Модель без признаков магазина",number(m["no_shop"])] if "no_lag" in keys else [])+
+                   (["Цель «скидка дня»",number(m["mae_level"]),"Цель «изменение за сутки»",number(m["mae_change"])]
+                    if "mae_level" in keys else []))
     if db.execute("SELECT 1 FROM sqlite_master WHERE name='ml_segments'").fetchone():
         w.writerow([])
         w.writerow(["Точность по срезам (все магазины)","Штук","Ошибка модели, п. п.","Как вчера, п. п.",
@@ -242,6 +244,16 @@ def report(db,run,shop,groups,skus,features,labels,separate=True,together=True,d
                         number(mean(rows.pred.loc[idx],u)) if rows.pred.loc[idx].notna().all() else "",
                         number(mean(lag.loc[idx][have],u[have])) if have.any() else "","",
                         ", ".join(labels.get(k,k)+" "+("+" if v>0 else "")+number(float(v)) for k,v in top.items())])
+        for label,idx in batch_days(part):
+            u = rows.units.loc[idx]
+            age = [c for c in AGE if c in sh.columns]
+            effect = float(sh.loc[idx,age].sum(axis=1).mul(u).sum()/u.sum()) if age else 0.
+            fact = mean(rows.target.loc[idx],u)
+            pred = rows.pred.loc[idx]
+            model = mean(pred,u) if pred.notna().all() else None
+            w.writerow(["По дню партии",shop,kind,grp,sku,"","","",label,int(u.sum()),number(effect),
+                        number(fact),"" if model is None else number(model),"","",
+                        "" if model is None else "ошибка "+number(mean((pred-rows.target.loc[idx]).abs(),u))])
     table = "demo_predictions" if demo else "ml_predictions"
     rows = db.execute("SELECT p.sku,p.grp,date_msk,discount_pct FROM "+table+""" JOIN ml_products p
         USING(run_id,shop,sku) WHERE run_id=? AND shop=? ORDER BY p.sku,date_msk""",(run,shop)).fetchall()
@@ -249,6 +261,21 @@ def report(db,run,shop,groups,skus,features,labels,separate=True,together=True,d
         if (not groups and not skus) or g in groups or k in skus:
             w.writerow(["Прогноз",shop,"Товар",g,sku_title(k),"","","",day,"","",number(value)])
     return "\ufeff"+out.getvalue()
+
+
+AGE = ("age","since_first","before_action","presale_days","curve_jump","lag_gap","action_days","boost")
+
+
+def batch_days(part):
+    # День партии 0–14 по отдельности, дальше одной строкой; до старта акции и без даты — отдельно.
+    age = pd.to_numeric(part["age"],errors="coerce") if "age" in part else pd.Series(np.nan,index=part.index)
+    before = pd.to_numeric(part["before_action"],errors="coerce").fillna(0) if "before_action" in part else 0*age
+    label = pd.Series("нет данных",index=part.index,dtype=object)
+    label[age.notna()] = age[age.notna()].clip(upper=15).astype(int).map(lambda a:"15+" if a>=15 else str(a))
+    label[(before>0)&age.isna()] = "до старта акции"
+    order = [str(a) for a in range(15)]+["15+","до старта акции","нет данных"]
+    groups = label.groupby(label).groups
+    return [(k,groups[k]) for k in order if k in groups]
 
 
 def explain(db,run,today,te,sh):
@@ -269,9 +296,9 @@ def explain(db,run,today,te,sh):
                 display(te.at[a,c]),display(te.at[b,c]),float(value),actual,float(changes.sum())))
 
 
-def forecast(db,x,cols,run,today,demo):
+def forecast(db,x,cols,run,today,demo,mode="level"):
     # Отдельная модель на всех известных целях. Не используем её в проверке.
-    full = fit(x[x.target.notna()],cols)
+    full = Model(x[x.target.notna()],cols,mode)
     stamp = datetime.now(timezone(timedelta(hours=3))).isoformat(timespec="seconds")
     flag = db.execute("SELECT preliminary FROM ml_metrics WHERE run_id=?",(run,)).fetchone()[0]
     table = "demo_predictions" if demo else "ml_predictions"
@@ -281,12 +308,14 @@ def forecast(db,x,cols,run,today,demo):
         date = today+timedelta(days=offset)
         part = x[x.day==pd.Timestamp(date)].copy()
         if previous is not None:
-            part["lag"] = [previous[(s,k)] for s,k in zip(part.shop,part.sku)]
+            part["lag"] = [previous.get((s,k),np.nan) for s,k in zip(part.shop,part.sku)]
+            if "lag_gap" in part:
+                part["lag_gap"] = part.lag-part.curve_prev
         if offset==0:
             db.executemany("INSERT INTO ml_products VALUES(?,?,?,?)",
                 [(run,s,k,"" if pd.isna(g) else g) for s,k,g in
                  zip(part.shop,part.sku,part.group_key)])
-        predicted = full.predict(part[cols])
+        predicted = full.predict(part)
         previous = dict(zip(zip(part.shop,part.sku),predicted))
         db.executemany("INSERT INTO "+table+" VALUES(?,?,?,?,?,?,?)",
             [(s,k,str(date),float(p),stamp,int(demo or flag),run) for (s,k),p in previous.items()])

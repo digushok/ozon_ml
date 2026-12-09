@@ -30,11 +30,16 @@ KEY = ["shop", "sku"]
 DAY = KEY + ["day"]
 CATS = ["shop", "sku", "group_key", "category", "color_index_eod"]
 MART = """idx_ozon_value_eod idx_external_value_eod color_index_eod ozon_actions stock_available stock_clusters
-ads_expense drr_total position_category hits_view conv_tocart shop_review_avg local_index
-content_rating product_rating product_reviews product_reviews_new""".split()
-BASE = CATS + ["price", "delta", "ratio", "age", "since_first", "weekday", "cancel", "premium",
-               "bank", "lag", "recent", "curve"] + [x for x in MART if x not in CATS] + \
+ads_expense_cpc ads_expense_cpo drr_total position_category hits_view conv_tocart shop_review_avg local_index
+content_rating product_rating product_reviews product_reviews_new auto_action_enabled_eod""".split()
+# Читаются из витрины только для расчёта отношений, в модель не идут.
+MART_RAW = ["seller_price_eod","old_price_eod","min_price_eod"]
+BASE = CATS + ["price", "delta", "ratio", "age", "since_first", "before_action", "presale_days",
+               "action_days", "boost", "action_share", "multi", "weekday", "month_day", "cancel", "premium",
+               "bank", "lag", "recent", "curve_jump", "lag_gap", "old_ratio", "min_ratio"] + \
+       [x for x in MART if x not in CATS] + \
        ["comp_ozon_gap", "comp_external_gap", "comp_ozon_change", "comp_external_change"]
+CURVE_BATCHES = 5
 
 # Последний снимок дня с индексом цен. Минимальные цены конкурентов Ozon подбирает сам.
 COMPETITORS = """
@@ -47,13 +52,18 @@ WHERE n=1
 """
 
 ORDERS = """
-WITH lines AS (
+WITH baskets AS (
+ SELECT shop,order_number,count(*) k FROM hist_posting_item
+ WHERE scheme='FBO' AND date_msk<? AND order_number IS NOT NULL GROUP BY shop,order_number
+), lines AS (
  SELECT i.shop, i.sku, i.date_msk day, i.quantity q, i.price p, i.customer_price c,
  h.is_premium premium, h.is_ozon_bank bank,
+ coalesce(i.actions,'') NOT IN ('','[]','null') act, coalesce(o.k,1)>1 multi,
  (coalesce(i.status,'') LIKE 'cancelled%' OR
   coalesce(h.status,'') LIKE 'cancelled%') cancelled
  FROM hist_posting_item i LEFT JOIN hist_posting h
  USING(shop,scheme,posting_number)
+ LEFT JOIN baskets o ON o.shop=i.shop AND o.order_number=i.order_number
  WHERE i.scheme='FBO' AND i.quantity>0 AND i.sku IS NOT NULL AND i.date_msk<?
 ), eligible AS (
  SELECT *, CASE WHEN NOT cancelled AND p>0 AND c IS NOT NULL AND c>=0 THEN q ELSE 0 END w
@@ -65,19 +75,32 @@ SELECT shop,sku,day,sum(w) units,
  sum(q) FILTER(WHERE NOT cancelled AND p>0) price,
  1.0*sum(q*cancelled)/sum(q) cancel,
  1.0*sum(q*premium)/sum(q) FILTER(WHERE premium IS NOT NULL) premium,
- 1.0*sum(q*bank)/sum(q) FILTER(WHERE bank IS NOT NULL) bank
+ 1.0*sum(q*bank)/sum(q) FILTER(WHERE bank IS NOT NULL) bank,
+ sum(q) FILTER(WHERE NOT cancelled AND p>0) units_all,
+ sum(q*act) FILTER(WHERE NOT cancelled AND p>0) act_units,
+ sum(q*multi) FILTER(WHERE NOT cancelled AND p>0) multi_units
 FROM eligible GROUP BY shop,sku,day
+"""
+
+# Позиции с известной оплатой по значению доли оплаты: для кривой по дню партии.
+LINES = """
+SELECT i.shop,g.group_key,i.date_msk day,100.0*i.customer_price/i.price paid,sum(i.quantity) units
+FROM hist_posting_item i JOIN sku_groups g USING(shop,sku)
+LEFT JOIN hist_posting h USING(shop,scheme,posting_number)
+WHERE i.scheme='FBO' AND i.date_msk<? AND i.price>0 AND i.customer_price>0 AND i.quantity>0
+  AND coalesce(i.status,'') NOT LIKE 'cancelled%' AND coalesce(h.status,'') NOT LIKE 'cancelled%'
+GROUP BY i.shop,g.group_key,i.date_msk,paid
 """
 
 
 def frame(db, today, forecast=False):
     def read(sql):
-        return pd.read_sql_query(sql, db, params=[str(today)] if "?" in sql else [])
+        return pd.read_sql_query(sql, db, params=[str(today)]*sql.count("?"))
 
     x = read(ORDERS)
     if x.empty or not x.units.sum():
         raise ValueError("Нет завершённых заказов FBO с ценой покупателя")
-    for c in ["price","cancel","premium","bank","target","units"]:
+    for c in ["price","cancel","premium","bank","target","units","units_all","act_units","multi_units"]:
         x[c] = pd.to_numeric(x[c],errors="coerce")
     x.day = pd.to_datetime(x.day)
     if forecast:
@@ -91,16 +114,33 @@ def frame(db, today, forecast=False):
                                 GROUP BY shop,sku) p USING(shop,sku)"""), how="left", on=KEY)
     x = x.sort_values(DAY).reset_index(drop=True)
     x["first_price"] = pd.to_numeric(x.first_price,errors="coerce")
-    # День 0 известен в сам день старта: на рабочую цену выходит продавец. Дни до старта
-    # не получают возраст, иначе в признак попала бы будущая дата старта.
-    start = pd.to_datetime(x.start_date)
-    first = pd.to_datetime(x.first_sale_date).fillna(start)
+    # Старт партии — первый день, когда не меньше половины штук группы продано с акцией Ozon.
+    # Без продаж по акции — старт из Статистики. День 0 известен в сам день старта: в акцию
+    # товар добавляет продавец. Дни до старта не получают возраст, иначе в признак попала бы
+    # будущая дата старта; вместо этого видно, что партия ещё не вышла в акцию.
+    x["paid_known"] = x.units/x.units_all.where(x.units_all>0)
+    x["action_share"] = x.act_units/x.units_all.where(x.units_all>0)
+    x["multi"] = x.multi_units/x.units_all.where(x.units_all>0)
+    x["multi_today"] = x.multi
+    acted = x.dropna(subset=["group_key"]).groupby(["shop","group_key","day"])[["act_units","units_all"]].sum()
+    acted = acted[acted.act_units>=.5*acted.units_all.where(acted.units_all>0)].reset_index()
+    starts = acted.groupby(["shop","group_key"]).day.min().rename("action_start").reset_index()
+    x = x.merge(starts,how="left",on=["shop","group_key"])
+    action = x.action_start
+    start = action.fillna(pd.to_datetime(x.start_date))
+    sold = x[x.units_all>0].groupby(["shop","group_key"]).day.min().rename("first_order").reset_index()
+    x = x.merge(sold,how="left",on=["shop","group_key"])
+    first = pd.concat([pd.to_datetime(x.first_sale_date),x.first_order],axis=1).min(axis=1).fillna(start)
+    x["batch_start"] = start
     x["age"] = (x.day-start).dt.days.where((start<=x.day) & (first<=x.day))
     x["since_first"] = (x.day-first).dt.days.where(first<=x.day)
+    x["before_action"] = (~(action<=x.day)).astype(float).where(first<=x.day)
+    x["presale_days"] = (action-first).dt.days.clip(lower=0).where(action<=x.day)
     x["weekday"] = x.day.dt.dayofweek
+    x["month_day"] = x.day.dt.day
     # Сначала сдвиг внутри магазина и SKU, затем заполнение пропусков.
     # Строки будущих дат не дают новых наблюдений.
-    past = ["cancel","premium","bank","price"]
+    past = ["cancel","premium","bank","price","action_share","multi"]
     keys = [x.shop,x.sku]
     shifted = x.groupby(KEY)[past].shift()
     x[past] = shifted.groupby(keys).ffill()
@@ -116,30 +156,24 @@ def frame(db, today, forecast=False):
     x = x.merge((recent.total/recent.units).rename("recent").reset_index(), how="left", on=["shop","day"])
     # Колонки витрины добавляются по версиям Статистики: отсутствующие остаются пустыми.
     have = {r[1] for r in db.execute("PRAGMA table_info(mart_daily_sku)")}
-    mart = read("SELECT shop,sku,date_msk day,"+",".join(c if c in have else "NULL "+c for c in MART)+
+    mart = read("SELECT shop,sku,date_msk day,"+",".join(c if c in have else "NULL "+c for c in MART+MART_RAW)+
                 " FROM mart_daily_sku WHERE date_msk<?")
     mart["day"] = pd.to_datetime(mart.day) + pd.Timedelta(days=1)
     x = x.merge(mart, on=DAY, how="left")
-    for col in MART:
+    for col in MART+MART_RAW:
         if col not in CATS:
             x[col] = pd.to_numeric(x[col], errors="coerce")
+    seller = x.seller_price_eod.where(x.seller_price_eod>0)
+    x["old_ratio"] = x.old_price_eod/seller
+    x["min_ratio"] = x.min_price_eod/seller
+    x = x.merge(action_days(db,read),on=DAY,how="left")
     x = x.merge(competitors(read(COMPETITORS)), on=DAY, how="left")
-    # Строки shop не датированы. Восстанавливаем их медиану из тех же
-    # позиций, привязанных к датированным строкам уровня group.
-    curve = read("""SELECT i.shop,b.category batch_category,d.day_n age,i.date_msk day,
-                      100.0*i.customer_price/i.price paid,sum(i.quantity) units
-                   FROM hist_posting_item i
-                   JOIN sku_groups g USING(shop,sku)
-                   LEFT JOIN discount_batch b ON b.shop=g.shop AND b.group_key=g.group_key
-                   JOIN discount_curve d ON d.shop=g.shop AND d.group_key=g.group_key
-                         AND d.level='group' AND d.date_msk=i.date_msk
-                   LEFT JOIN hist_posting h USING(shop,scheme,posting_number)
-                   WHERE i.scheme='FBO' AND i.date_msk<? AND d.day_n>=0
-                     AND i.price>0 AND i.customer_price>0 AND i.quantity>0
-                     AND coalesce(i.status,'') NOT LIKE 'cancelled%'
-                     AND coalesce(h.status,'') NOT LIKE 'cancelled%'
-                   GROUP BY i.shop,b.category,d.day_n,i.date_msk,paid""")
-    x["curve"] = historical_curve(x,curve)
+    groups = x.dropna(subset=["group_key","batch_start"]).drop_duplicates(["shop","group_key"])
+    curve = BatchCurve(read(LINES),groups[["shop","group_key","batch_start","batch_category"]])
+    x["curve"] = curve.values(x.shop,x.batch_category,x.day,x.age)
+    x["curve_prev"] = curve.values(x.shop,x.batch_category,x.day,x.age-1)
+    x["curve_jump"] = x.curve-x.curve_prev
+    x["lag_gap"] = x.lag-x.curve_prev
     events = read("SELECT shop,sku,group_key,scope,type,date_msk day FROM events WHERE date_msk<?")
     events.day = pd.to_datetime(events.day)
     x = x.sort_values("day").reset_index(drop=True)
@@ -208,58 +242,77 @@ def competitors(snap):
     return out
 
 
-CURVE_DAYS = 120
+def action_days(db,read):
+    """Дней подряд в акциях Ozon и наибольший бустинг по вчерашнему снимку. Нет снимка магазина — пусто."""
+    try:
+        snap = read("""SELECT shop,sku,date_msk day,max(coalesce(current_boost,0)) boost
+                       FROM snap_action_product WHERE date_msk<? AND sku IS NOT NULL
+                       GROUP BY shop,sku,date_msk""")
+        seen = read("SELECT DISTINCT shop,date_msk day FROM snap_action WHERE date_msk<?")
+    except Exception:
+        return pd.DataFrame(columns=DAY+["action_days","boost"])
+    snap["day"] = pd.to_datetime(snap.day)
+    snap = snap.sort_values(DAY)
+    run = (snap.groupby(KEY).day.diff()!=pd.Timedelta(days=1)).cumsum()
+    snap["action_days"] = snap.groupby(run).cumcount()+1
+    snap["day"] += pd.Timedelta(days=1)
+    seen["day"] = pd.to_datetime(seen.day)+pd.Timedelta(days=1)
+    out = snap[DAY+["action_days","boost"]]
+    # SKU без акции в день, когда снимок акций магазина был: 0 дней, без бустинга.
+    out = seen.merge(out[KEY].drop_duplicates(),on="shop").merge(out,how="left",on=DAY)
+    out[["action_days","boost"]] = out[["action_days","boost"]].fillna(0)
+    out["boost"] = pd.to_numeric(out.boost,errors="coerce")
+    return out
 
 
-def historical_curve(x,curve):
-    """Медиана по штукам за CURVE_DAYS до начала дня: по категории партии, иначе по магазину."""
-    by_category = median_by(x,curve,["shop","batch_category","age"])
-    return np.where(np.isnan(by_category),median_by(x,curve,["shop","age"]),by_category)
+class BatchCurve:
+    """Скидка по дню партии: 100 минус медиана доли оплаты по штукам у последних партий магазина
+    и категории, стартовавших раньше дня строки, по продажам строго до дня строки. День считается
+    от старта по акции. Без истории категории — последние партии магазина."""
 
+    def __init__(self,lines,groups):
+        self.cache = {}
+        self.arrays = {}
+        self.pools = {}
+        if lines.empty or groups.empty:
+            return
+        lines = lines.merge(groups,on=["shop","group_key"])
+        lines["day"] = pd.to_datetime(lines.day)
+        lines["n"] = (lines.day-lines.batch_start).dt.days
+        lines = lines[lines.n>=0]
+        for (shop,group,n),part in lines.groupby(["shop","group_key","n"]):
+            self.arrays[(shop,group,n)] = (part.day.to_numpy(),part.paid.to_numpy(float),part.units.to_numpy(float))
+        for g in groups.itertuples():
+            for cat in (g.batch_category,None):
+                if cat is None or not pd.isna(cat):
+                    self.pools.setdefault((g.shop,cat),[]).append((g.batch_start,g.group_key))
+        for pool in self.pools.values():
+            pool.sort()
 
-def median_by(x,curve,keys):
-    """Скользящая медиана без размножения штук: дерево Фенвика с добавлением и удалением."""
-    result = np.full(len(x),np.nan)
-    if curve.empty or any(k not in curve or k not in x for k in keys):
-        return result
-    curve = curve.dropna(subset=keys).copy()
-    curve["day"] = pd.to_datetime(curve.day)
-    wanted = x.groupby(keys,observed=True,dropna=True).indices
-    dates = x.day.to_numpy()
-    window = np.timedelta64(CURVE_DAYS,"D")
-    for key,group in curve.groupby(keys):
-        if key not in wanted:
-            continue
-        group = group.sort_values("day")
-        values, ranks = np.unique(group.paid.to_numpy(),return_inverse=True)
-        tree = [0.]*(len(values)+1)
-        times = group.day.to_numpy()
-        weights = group.units.to_numpy()
-        def add(pos,sign):
-            i = int(ranks[pos])+1
-            while i<len(tree):
-                tree[i] += sign*float(weights[pos])
-                i += i & -i
-        total = 0.
-        head = tail = 0
-        ids = wanted[key]
-        for idx in ids[np.argsort(dates[ids])]:
-            while head<len(times) and times[head]<dates[idx]:
-                add(head,1)
-                total += float(weights[head])
-                head += 1
-            while tail<head and times[tail]<dates[idx]-window:
-                add(tail,-1)
-                total -= float(weights[tail])
-                tail += 1
-            if total>1e-9:
-                k,remaining = 0,total/2
-                step = 1 << (len(values).bit_length()-1)
-                while step:
-                    j = k+step
-                    if j<len(tree) and tree[j]<remaining:
-                        remaining -= tree[j]
-                        k = j
-                    step >>= 1
-                result[idx] = round(100-values[k],2)
-    return result
+    def one(self,shop,cat,day,n):
+        key = (shop,cat,day,n)
+        if key in self.cache:
+            return self.cache[key]
+        pool = [g for s,g in self.pools.get((shop,cat),[]) if s<day][-CURVE_BATCHES:]
+        parts = [self.arrays[(shop,g,n)] for g in pool if (shop,g,n) in self.arrays]
+        value = np.nan
+        if parts:
+            days = np.concatenate([p[0] for p in parts])
+            keep = days<np.datetime64(day)
+            paid = np.concatenate([p[1] for p in parts])[keep]
+            units = np.concatenate([p[2] for p in parts])[keep]
+            if units.sum()>0:
+                order = np.argsort(paid,kind="stable")
+                cum = np.cumsum(units[order])
+                value = round(100-paid[order][np.searchsorted(cum,cum[-1]/2)],2)
+        if np.isnan(value) and cat is not None:
+            value = self.one(shop,None,day,n)
+        self.cache[key] = value
+        return value
+
+    def values(self,shops,cats,days,ages):
+        out = np.full(len(days),np.nan)
+        for i,(shop,cat,day,n) in enumerate(zip(shops,cats,days,ages)):
+            if not pd.isna(n) and n>=0:
+                out[i] = self.one(shop,None if pd.isna(cat) else cat,day,int(n))
+        return out
