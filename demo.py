@@ -135,6 +135,42 @@ CREATE TABLE hist_posting_item(
   "actions" TEXT,
   "is_marketplace_buyout" INTEGER,
   "collected_at" TEXT);
+CREATE TABLE snap_price(
+  "shop" TEXT,
+  "slot" TEXT,
+  "snapshot_at" TEXT,
+  "date_msk" TEXT,
+  "product_id" INTEGER,
+  "sku" INTEGER,
+  "offer_id" TEXT,
+  "price" REAL,
+  "old_price" REAL,
+  "min_price" REAL,
+  "marketing_seller_price" REAL,
+  "net_price" REAL,
+  "retail_price" REAL,
+  "currency" TEXT,
+  "auto_action_enabled" INTEGER,
+  "auto_add_to_actions_enabled" INTEGER,
+  "ozon_actions_exist" INTEGER,
+  "seller_actions_count" INTEGER,
+  "seller_actions_json" TEXT,
+  "color_index" TEXT,
+  "idx_ozon_value" REAL,
+  "idx_ozon_color" TEXT,
+  "idx_ozon_min_price" REAL,
+  "idx_external_value" REAL,
+  "idx_external_color" TEXT,
+  "idx_external_min_price" REAL,
+  "idx_self_value" REAL,
+  "idx_self_color" TEXT,
+  "idx_self_min_price" REAL,
+  "sales_percent_fbo" REAL,
+  "fbo_deliv_to_customer" REAL,
+  "fbo_direct_flow_min" REAL,
+  "fbo_direct_flow_max" REAL,
+  "fbo_return_flow" REAL,
+  "acquiring" REAL);
 CREATE TABLE mart_daily_sku(
   "shop" TEXT,
   "date_msk" TEXT,
@@ -311,6 +347,7 @@ CREATE TABLE discount_event_effect(
 
 def generate(db, today, days=154):
     rng = Random(19)
+    rival = Random(23)
     db.executescript(SCHEMA)
     for shop in ("М1", "М2"):
         for sku in range(101, 109):
@@ -336,6 +373,12 @@ def generate(db, today, days=154):
                 db.execute("""INSERT INTO mart_daily_sku(shop,sku,date_msk,stock_available,ads_expense,
                              color_index_eod,ozon_actions) VALUES(?,?,?,?,?,?,?)""",
                            (shop,sku,day,150-i,rng.randint(0,200),"GREEN",i%2))
+                for hour,share in ((9,rival.uniform(.85,1.1)),(21,rival.uniform(.85,1.1))):
+                    db.execute("""INSERT INTO snap_price(shop,slot,snapshot_at,date_msk,sku,price,
+                                  marketing_seller_price,idx_ozon_min_price,idx_external_min_price)
+                                  VALUES(?,?,?,?,?,?,?,?,?)""",(shop,day+"T%02d:00"%hour,
+                               day+"T%02d:00:00Z"%(hour-3),day,sku,price,price,round(price*share),
+                               round(price*share*rival.uniform(.95,1.05))))
                 if i%12==0:
                     db.execute("""INSERT INTO events(shop,sku,date_msk,scope,type)
                                   VALUES(?,?,?,'sku','action_in')""",(shop,sku,day))
