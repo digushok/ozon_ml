@@ -21,6 +21,47 @@ jobs:
       - run: pip install -r requirements.txt
       - run: python -m unittest discover -s tests -t . -v
 
+  lifecycle:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          load: true
+          tags: ozon-ml-test:local
+          cache-from: type=gha,scope=ozon-ml
+      - name: Check Docker startup and shutdown
+        run: |
+          set -eu
+          docker run -d --name ml --stop-timeout 60 -p 127.0.0.1:18770:8765 ozon-ml-test:local
+          trap 'docker logs ml' EXIT
+          for mode in idle busy; do
+            start=$SECONDS
+            until [ "$(docker inspect -f '{{.State.Health.Status}}' ml)" = healthy ]; do
+              test $((SECONDS-start)) -lt 25
+              sleep 0.25
+            done
+            echo "Healthy in $((SECONDS-start)) s"
+            if [ "$mode" = busy ]; then
+              curl -fsS -H 'X-Ozon-ML: 1' -d '{"demo":true}' http://127.0.0.1:18770/api/start
+              sleep 0.5
+              curl -fsS http://127.0.0.1:18770/api/demo | python -c 'import json,sys; assert json.load(sys.stdin)["busy"]'
+            fi
+            start=$SECONDS
+            docker stop ml
+            echo "Stop $mode in $((SECONDS-start)) s"
+            test $((SECONDS-start)) -lt 12
+            test "$(docker inspect -f '{{.State.ExitCode}}' ml)" = 0
+            docker start ml
+          done
+          sleep 2
+          curl -fsS http://127.0.0.1:18770/api/demo | python -c 'import json,sys; assert json.load(sys.stdin)["runs"][0]["status"]=="error"'
+          docker exec ml python -c 'import pathlib,sqlite3; assert not list(pathlib.Path("/data").glob("ml-work-*")); assert sqlite3.connect("/data/ml.db").execute("pragma integrity_check").fetchone()==("ok",)'
+
   image:
     concurrency: ozon-ml-publish
     needs: test
@@ -40,6 +81,8 @@ jobs:
         with:
           context: .
           push: true
+          cache-from: type=gha,scope=ozon-ml
+          cache-to: type=gha,mode=max,scope=ozon-ml,ignore-error=true
           tags: |
             ghcr.io/digushok/ozon_ml:latest
             ghcr.io/digushok/ozon_ml:${{ steps.v.outputs.version }}

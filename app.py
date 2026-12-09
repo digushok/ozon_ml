@@ -1,5 +1,7 @@
 import json
 import os
+import signal
+import tempfile
 import sqlite3
 import subprocess
 import sys
@@ -16,6 +18,8 @@ ROOT = Path(__file__).resolve().parent
 DATA = Path(os.getenv("DATA_DIR", ROOT/"data"))
 DEFAULT = dict(path="/ozon_data/ozon.db", at="08:00", fallback="12:00", days=90, gain=10)
 LOCK = threading.Lock()
+STOPPING = False
+INTERRUPTED = "Расчёт прерван при остановке сервера"
 MSK = timezone(timedelta(hours=3))
 STATUS = "Ожидание расписания"
 
@@ -63,7 +67,7 @@ def worker(run):
                 demo.generate(src,today)
                 process(db,src,run,today,cfg)
         else:
-            with features.snapshot(row["path"],DATA) as src:
+            with features.snapshot(row["path"],Path(os.getenv("ML_WORK_DIR",DATA))) as src:
                 process(db,src,run,today,cfg)
 
 
@@ -104,10 +108,32 @@ def execute(run):
     start = time.monotonic()
     error = None
     try:
-        job = subprocess.run([sys.executable,str(ROOT/"app.py"),str(run)],
-                             capture_output=True,timeout=900,encoding="utf-8",errors="replace")
-        if job.returncode:
-            error = job.stderr.strip().splitlines()[-1][:400] if job.stderr.strip() else "Процесс остановлен. Проверьте память."
+        # Временной копией владеет сервер. Даже после остановки дочернего
+        # процесса вместе с ней удаляются временные файлы SQLite.
+        with tempfile.TemporaryDirectory(dir=DATA,prefix="ml-work-") as work:
+            with subprocess.Popen([sys.executable,str(ROOT/"app.py"),str(run)],
+                                  env=dict(os.environ,ML_WORK_DIR=work),
+                                  stderr=subprocess.PIPE,encoding="utf-8",errors="replace") as job:
+                while True:
+                    try:
+                        _,stderr = job.communicate(timeout=.25)
+                        if job.returncode:
+                            error = stderr.strip().splitlines()[-1][:400] if stderr.strip() else "Процесс остановлен. Проверьте память."
+                        break
+                    except subprocess.TimeoutExpired:
+                        if STOPPING:
+                            job.terminate()
+                            try:
+                                job.communicate(timeout=2)
+                            except subprocess.TimeoutExpired:
+                                job.kill()
+                                job.communicate()
+                            error = INTERRUPTED
+                            break
+                        if time.monotonic()-start>=900:
+                            job.kill()
+                            job.communicate()
+                            raise
     except subprocess.TimeoutExpired:
         error = "Расчёт превысил 15 минут. Дождитесь окончания других задач на сервере и нажмите «Обучить сейчас»."
     except Exception as exc:
@@ -115,14 +141,18 @@ def execute(run):
     finally:
         try:
             with local() as db:
+                db.execute("UPDATE ml_runs SET duration=? WHERE id=? AND status='ok'",
+                           (round(time.monotonic()-start,1),run))
                 db.execute("""UPDATE ml_runs SET duration=?,error=?,
-                    status=CASE WHEN ? IS NULL THEN status ELSE 'error' END WHERE id=?""",
+                    status=CASE WHEN ? IS NULL THEN status ELSE 'error' END WHERE id=? AND status!='ok'""",
                     (round(time.monotonic()-start,1),error,error,run))
         finally:
             LOCK.release()
 
 
 def start(kind, warning=None):
+    if STOPPING:
+        raise ValueError("Сервер останавливается")
     if not LOCK.acquire(False):
         raise ValueError("Расчёт уже идёт")
     try:
@@ -166,8 +196,8 @@ def tick():
         if t.strftime("%H:%M") < cfg["at"]:
             return "Следующая проверка в "+cfg["at"]+" МСК"
         previous = db.execute("""SELECT warning FROM ml_runs WHERE substr(started,1,10)=?
-            AND (source='auto' OR (source='manual' AND status='ok' AND warning IS NULL)) AND path=?""",
-            (day,cfg["path"])).fetchone()
+            AND ((source='auto' AND coalesce(error,'') NOT IN (?, 'Запуск прерван')) OR (source='manual' AND status='ok' AND warning IS NULL)) AND path=?""",
+            (day,INTERRUPTED,cfg["path"])).fetchone()
         if previous:
             return previous["warning"] or "Сегодня запуск уже был"
     from features import source
@@ -185,7 +215,7 @@ def tick():
 
 def scheduler():
     global STATUS
-    while True:
+    while not STOPPING:
         try:
             STATUS = tick()
         except sqlite3.Error as exc:
@@ -331,10 +361,35 @@ def config_lock():
         LOCK.release()
 
 
+def request_stop(signum, frame):
+    # В обработчике сигнала не захватываем блокировки и не обращаемся к БД.
+    global STOPPING
+    STOPPING = True
+
+
+def serve():
+    started = time.monotonic()
+    signal.signal(signal.SIGTERM, request_stop)
+    signal.signal(signal.SIGINT, request_stop)
+    init()
+    address = (os.getenv("HOST","127.0.0.1"),int(os.getenv("PORT",8765)))
+    with ThreadingHTTPServer(address,Handler) as server:
+        server.timeout = .25
+        print(f"ozon_ml {VERSION}: порт {server.server_port} готов за {time.monotonic()-started:.2f} с",flush=True)
+        threading.Thread(target=scheduler,daemon=True).start()
+        while not STOPPING:
+            server.handle_request()
+    stopped = time.monotonic()
+    print("Остановка ozon_ml",flush=True)
+    if LOCK.acquire(timeout=8):
+        LOCK.release()
+    else:
+        print("Не дождались завершения записи. При запуске SQLite проверит журнал.",flush=True)
+    print(f"Остановка за {time.monotonic()-stopped:.2f} с",flush=True)
+
+
 if __name__=="__main__":
     if len(sys.argv)>1:
         worker(int(sys.argv[1]))
     else:
-        init()
-        threading.Thread(target=scheduler,daemon=True).start()
-        ThreadingHTTPServer((os.getenv("HOST","127.0.0.1"),int(os.getenv("PORT",8765))),Handler).serve_forever()
+        serve()
