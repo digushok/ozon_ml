@@ -73,10 +73,18 @@ def process(db,src,run,today,cfg):
     import details
     db.executescript(details.SCHEMA)
     x,cols = frame(src,today,forecast=True)
+    is_demo = db.execute("SELECT source FROM ml_runs WHERE id=?",(run,)).fetchone()[0]=="demo"
+    busy = [] if is_demo else collecting(src)
+    if busy:
+        x = x[~x.shop.isin(busy)].copy()
+        if not len(x):
+            raise ValueError("Идёт сбор в Статистике по всем магазинам. Дождитесь окончания и запустите снова.")
+        x["shop"] = x.shop.cat.remove_unused_categories()
+        note = " · ".join("Магазин "+s+" пропущен: идёт сбор в Статистике" for s in busy)
+        db.execute("UPDATE ml_runs SET warning=coalesce(warning||' · ','')||? WHERE id=?",(note,run))
     _,te,sh = train(db,x,cols,run,today,cfg)
     details.dependence(db,run,te,sh)
     details.explain(db,run,today,te,sh)
-    is_demo = db.execute("SELECT source FROM ml_runs WHERE id=?",(run,)).fetchone()[0]=="demo"
     if db.execute("SELECT warning FROM ml_runs WHERE id=?",(run,)).fetchone()[0]:
         db.execute("UPDATE ml_metrics SET preliminary=1 WHERE run_id=?",(run,))
     details.forecast(db,x,cols,run,today,is_demo)
@@ -134,6 +142,15 @@ def collection(src, day):
     return done, sorted(shops-done)
 
 
+def collecting(src):
+    """Магазины с незавершённым сбором ozon_data. Запуск старше 12 часов считаем зависшим."""
+    since = (now()-timedelta(hours=12)).astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    busy = set()
+    for (shops,) in src.execute("SELECT shops FROM runs WHERE status='running' AND started_at>=?",(since,)):
+        busy |= {s.strip() for s in (shops or "").split(",") if s.strip()}
+    return sorted(busy)
+
+
 def ready(src, day):
     done, missing = collection(src,day)
     return bool(done) and not missing
@@ -147,7 +164,7 @@ def tick():
         if t.strftime("%H:%M") < cfg["at"]:
             return "Следующая проверка в "+cfg["at"]+" МСК"
         previous = db.execute("""SELECT warning FROM ml_runs WHERE substr(started,1,10)=?
-            AND (source='auto' OR (source='manual' AND status='ok')) AND path=?""",
+            AND (source='auto' OR (source='manual' AND status='ok' AND warning IS NULL)) AND path=?""",
             (day,cfg["path"])).fetchone()
         if previous:
             return previous["warning"] or "Сегодня запуск уже был"
@@ -156,6 +173,9 @@ def tick():
         done, missing = collection(src,day)
         if not done or (missing and t.strftime("%H:%M")<cfg["fallback"]):
             return "Ждём завершения ежедневного сбора по магазинам"
+        busy = collecting(src)
+        if busy:
+            return "Ждём окончания сбора в Статистике: "+", ".join(busy)
     warning = " · ".join("Запуск без свежих данных по магазину "+s for s in missing)
     start("auto",warning or None)
     return warning or "Автоматический запуск"

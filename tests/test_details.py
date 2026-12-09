@@ -36,6 +36,28 @@ class DetailsTest(unittest.TestCase):
                 match = [r for r in items if r["sku"]==items[0]["sku"] and r["shop"]==items[0]["shop"]]
                 self.assertAlmostEqual(sum(r["effect"] for r in match),match[0]["estimated"])
 
+    def test_skip_shop_during_collection(self):
+        started = (app.now()-datetime.timedelta(minutes=5)).astimezone(datetime.timezone.utc)
+        with tempfile.TemporaryDirectory() as tmp, patch.object(app,"DATA",Path(tmp)):
+            app.init()
+            with app.local() as db, closing(sqlite3.connect(":memory:")) as source:
+                demo.generate(source,app.now().date())
+                source.execute("INSERT INTO runs(run_id,shops,started_at,status) VALUES(7,'М2',?,'running')",
+                               (started.strftime("%Y-%m-%dT%H:%M:%SZ"),))
+                db.execute("""INSERT INTO ml_runs(id,started,path,source,status,version)
+                    VALUES(1,?,?,'manual','running',?)""",(app.now().isoformat(),app.DEFAULT["path"],app.VERSION))
+                app.process(db,source,1,app.now().date(),dict(days=200,gain=10))
+                shops = {r[0] for r in db.execute("SELECT DISTINCT shop FROM ml_predictions WHERE run_id=1")}
+                self.assertEqual(shops,{"М1"})
+                warning = db.execute("SELECT warning FROM ml_runs WHERE id=1").fetchone()[0]
+                self.assertEqual(warning,"Магазин М2 пропущен: идёт сбор в Статистике")
+                self.assertEqual(db.execute("SELECT preliminary FROM ml_metrics WHERE run_id=1").fetchone()[0],1)
+                source.execute("UPDATE runs SET shops='М1,М2'")
+                db.execute("""INSERT INTO ml_runs(id,started,path,source,status,version)
+                    VALUES(2,?,?,'manual','running',?)""",(app.now().isoformat(),app.DEFAULT["path"],app.VERSION))
+                with self.assertRaisesRegex(ValueError,"по всем магазинам"):
+                    app.process(db,source,2,app.now().date(),dict(days=200,gain=10))
+
     def test_closed_event_windows(self):
         with closing(sqlite3.connect(":memory:")) as db:
             today = datetime.date(2026,10,1)
