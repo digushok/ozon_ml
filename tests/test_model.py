@@ -27,6 +27,23 @@ class ModelTest(unittest.TestCase):
             self.assertEqual(len(te),28*16)
             self.assertEqual(te.day.min().date(),today-datetime.timedelta(days=28))
 
+    def test_change_target(self):
+        today = datetime.date(2026,10,1)
+        with closing(sqlite3.connect(":memory:")) as db:
+            db.row_factory = sqlite3.Row
+            demo.generate(db,today)
+            x,cols = features.frame(db,today)
+            model.train(db,x,cols,1,today,dict(days=90,gain=10,target="change"))
+            m = model.results(db,1)["metrics"]
+            self.assertAlmostEqual(m["mae"],m["mae_change"])
+            self.assertIsNotNone(m["mae_level"])
+            self.assertLess(m["mae"],2)
+            tr = x[x.target.notna()]
+            level,change = model.Model(tr,cols),model.Model(tr,cols,"change")
+            part = tr.tail(5)
+            self.assertEqual(len(change.predict(part)),5)
+            self.assertTrue(abs(change.predict(part)-level.predict(part)).max()<5)
+
     def test_no_current_payment(self):
         with closing(sqlite3.connect(":memory:")) as db:
             day = datetime.date(2026,10,1)

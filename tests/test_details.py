@@ -73,6 +73,9 @@ class DetailsTest(unittest.TestCase):
                 self.assertIn("Точность по срезам",text)
                 self.assertIn("Модель без «Скидки вчера»",text)
                 self.assertTrue(any(l.startswith("По датам;М1;Группа;Флешки 1") for l in text.splitlines()))
+                days = [l.split(";")[8] for l in text.splitlines() if l.startswith("По дню партии;М1;Группа")]
+                self.assertTrue(days and all(d in [str(a) for a in range(15)]+["15+","до старта акции","нет данных"] for d in days))
+                self.assertIn("Цель «изменение за сутки»",text)
                 both = details.analyze(db,1,"М1",["Флешки 1"],["107"],"age")
                 one = details.analyze(db,1,"М1",["Флешки 1"],[],"age")
                 self.assertEqual(both["feature"],"age")
@@ -100,6 +103,18 @@ class DetailsTest(unittest.TestCase):
                     VALUES(2,?,?,'manual','running',?)""",(app.now().isoformat(),app.DEFAULT["path"],app.VERSION))
                 with self.assertRaisesRegex(ValueError,"по всем магазинам"):
                     app.process(db,source,2,app.now().date(),dict(days=200,gain=10))
+
+    def test_forecast_change_target(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(app,"DATA",Path(tmp)):
+            app.init()
+            with app.local() as db, closing(sqlite3.connect(":memory:")) as source:
+                demo.generate(source,app.now().date())
+                db.execute("""INSERT INTO ml_runs(id,started,path,source,status,version)
+                    VALUES(1,?,?,'manual','running',?)""",(app.now().isoformat(),app.DEFAULT["path"],app.VERSION))
+                app.process(db,source,1,app.now().date(),dict(days=200,gain=10,target="change"))
+                values = [r[0] for r in db.execute("SELECT discount_pct FROM ml_predictions")]
+                self.assertEqual(len(values),32)
+                self.assertTrue(all(0<=v<=60 for v in values))
 
     def test_missing_values_bin(self):
         import details

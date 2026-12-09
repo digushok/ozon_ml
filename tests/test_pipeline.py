@@ -53,38 +53,51 @@ class TestPipeline(unittest.TestCase):
             for status,q,cp in [('ok',3,90),('ok',1,70),('cancelled',20,1),('ok',4,None)]:
                 db.execute("""INSERT INTO hist_posting_item(shop,scheme,sku,date_msk,status,quantity,price,customer_price)
                               VALUES('X','FBO',1,'2026-09-01',?,?,100,?)""",(status,q,cp))
-            r = db.execute(features.ORDERS,(str(self.today),)).fetchone()
+            r = db.execute(features.ORDERS,(str(self.today),)*2).fetchone()
             self.assertEqual(r[3:5],(4,15))
 
-    def test_exact_unit_median(self):
+    def test_batch_curve(self):
         import pandas as pd
-        x = pd.DataFrame(dict(shop=["A"]*3,age=[1]*3,day=pd.date_range("2026-01-01",periods=3)))
-        lines = pd.DataFrame(dict(shop=["A"]*4,age=[1]*4,
-            day=["2026-01-01"]*3+["2026-01-02"],paid=[60,75,90,85],units=[4,3,3,20]))
-        y = features.historical_curve(x,lines)
-        self.assertTrue(pd.isna(y[0]))
-        self.assertEqual(list(y[1:]),[25,15])
+        t = pd.Timestamp
+        groups = pd.DataFrame(dict(shop=["A"]*4,group_key=["c1","c2","f1","c3"],
+            batch_start=[t("2026-01-01"),t("2026-02-01"),t("2026-02-01"),t("2026-03-01")],
+            batch_category=["карты","карты","флешки","карты"]))
+        lines = pd.DataFrame(dict(shop=["A"]*6,group_key=["c1","c1","c2","f1","c2","c3"],
+            day=["2026-01-03","2026-01-03","2026-02-03","2026-02-03","2026-02-04","2026-03-03"],
+            paid=[60,75,90,40,50,10],units=[4,3,3,9,5,100]))
+        curve = features.BatchCurve(lines,groups)
+        # День 2 карт на 1.03: партии c1 и c2 (c3 стартовала в тот же день), продажи до 1.03.
+        self.assertEqual(curve.one("A","карты",t("2026-03-01"),2),25)
+        old = features.CURVE_BATCHES
+        features.CURVE_BATCHES = 1
+        try:
+            self.assertEqual(features.BatchCurve(lines,groups).one("A","карты",t("2026-03-01"),2),10)
+        finally:
+            features.CURVE_BATCHES = old
+        # Продажи дня строки не входят: на 3.02 у карт есть только c1.
+        self.assertEqual(curve.one("A","карты",t("2026-02-03"),2),40)
+        # Без категории — последние партии магазина.
+        self.assertEqual(curve.one("A",None,t("2026-02-05"),2),40)
+        self.assertTrue(pd.isna(curve.one("A","карты",t("2026-01-02"),2)))
 
-    def test_batch_day_zero_and_first_sale(self):
+    def test_batch_start_by_action(self):
         import pandas as pd
         with closing(sqlite3.connect(self.path)) as db:
-            db.execute("UPDATE discount_batch SET start_date='2026-09-25',first_sale_date='2026-09-20' WHERE shop='М1' AND group_key='Флешки 1'")
-            db.commit()
             x,cols = features.frame(db,self.today)
-        self.assertIn("since_first",cols)
-        rows = x[(x.shop=="М1")&(x.group_key=="Флешки 1")].set_index("day")
-        self.assertEqual(rows.loc[pd.Timestamp("2026-09-25"),"age"].iloc[0],0)
-        self.assertTrue(rows.loc[pd.Timestamp("2026-09-24"),"age"].isna().all())
-        self.assertEqual(rows.loc[pd.Timestamp("2026-09-24"),"since_first"].iloc[0],4)
-
-    def test_curve_by_category_and_window(self):
-        import pandas as pd
-        x = pd.DataFrame(dict(shop=["A"]*3,batch_category=["карты","флешки",None],age=[1]*3,
-                              day=pd.to_datetime(["2026-06-01"]*3)))
-        lines = pd.DataFrame(dict(shop=["A"]*3,batch_category=["карты","флешки","карты"],age=[1]*3,
-            day=["2026-05-30","2026-05-30","2025-12-01"],paid=[60,40,90],units=[1,1,50]))
-        y = features.historical_curve(x,lines)
-        self.assertEqual(list(y),[40,60,60])
+        for c in ("since_first","before_action","presale_days","action_days","boost","curve_jump","lag_gap"):
+            self.assertIn(c,cols)
+        self.assertNotIn("curve",cols)
+        rows = x[(x.shop=="М1")&(x.group_key=="Флешки 1")].sort_values("day").drop_duplicates("day")
+        first = rows.day.min()
+        day = lambda n: rows[rows.day==first+pd.Timedelta(days=n)].iloc[0]
+        self.assertTrue(pd.isna(day(0).age))
+        self.assertEqual((day(0).before_action,day(1).before_action),(1,1))
+        self.assertEqual((day(2).age,day(2).before_action,day(2).presale_days,day(2).since_first),(0,0,2,2))
+        self.assertTrue(pd.isna(day(2).action_days))
+        self.assertEqual(day(3).action_days,1)
+        self.assertEqual(day(4).action_days,2)
+        self.assertEqual(day(1).action_share,0)
+        self.assertEqual(day(3).action_share,1)
 
     def test_old_mart_without_rating(self):
         with closing(sqlite3.connect(self.path)) as db:
