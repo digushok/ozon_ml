@@ -9,7 +9,7 @@ async function api(path,obj){
  return value
 }
 const fmt=x=>Number(x).toLocaleString('ru',{maximumFractionDigits:2})
-const names={shop:'Магазин',sku:'Товар',group_key:'Группа',category:'Категория',color_index_eod:'Цвет индекса',price:'Последняя известная цена, ₽',delta:'Изменение цены, %',ratio:'Цена к первой продаже',age:'День партии',weekday:'День недели (пн = 0)',cancel:'Доля отмен ранее',premium:'Доля Premium ранее',bank:'Доля карт Ozon ранее',lag:'Скидка вчера, %',recent:'Скидка магазина за 28 дней',curve:'Скидка по возрасту партии',idx_ozon_value_eod:'Индекс цены',idx_external_value_eod:'Индекс к другим площадкам',comp_ozon_gap:'Цена к мин. конкуренту на Ozon, %',comp_external_gap:'Цена к мин. конкуренту на других площадках, %',comp_ozon_change:'Мин. цена конкурента на Ozon за сутки, %',comp_external_change:'Мин. цена конкурента на других площадках за сутки, %',ozon_actions:'Акции',stock_available:'Остаток, шт.',stock_clusters:'Кластеры с остатком',ads_expense:'Реклама, ₽',drr_total:'ДРР',position_category:'Позиция',hits_view:'Показы',conv_tocart:'Конверсия',shop_review_avg:'Рейтинг магазина',local_index:'Локальность'}
+const names={shop:'Магазин',sku:'Товар',group_key:'Группа',category:'Категория',color_index_eod:'Цвет индекса',price:'Последняя известная цена, ₽',delta:'Изменение цены, %',ratio:'Цена к первой продаже',age:'День партии',since_first:'Дней с первой продажи',weekday:'День недели (пн = 0)',cancel:'Доля отмен ранее',premium:'Доля Premium ранее',bank:'Доля карт Ozon ранее',lag:'Скидка вчера, %',recent:'Скидка магазина за 28 дней',curve:'Скидка по возрасту партии',idx_ozon_value_eod:'Индекс цены',idx_external_value_eod:'Индекс к другим площадкам',comp_ozon_gap:'Цена к мин. конкуренту на Ozon, %',comp_external_gap:'Цена к мин. конкуренту на других площадках, %',comp_ozon_change:'Мин. цена конкурента на Ozon за сутки, %',comp_external_change:'Мин. цена конкурента на других площадках за сутки, %',ozon_actions:'Акции',stock_available:'Остаток, шт.',stock_clusters:'Кластеры с остатком',ads_expense:'Реклама, ₽',drr_total:'ДРР',position_category:'Позиция',hits_view:'Показы',conv_tocart:'Конверсия',shop_review_avg:'Рейтинг магазина',local_index:'Локальность'}
 const events={seller_price:'смены цены',buyer_price:'смены цены покупателя',action_in:'входа в акцию',action_out:'выхода из акции',auto_action:'автоакции',price_index:'изменения индекса',cluster_in:'появления в кластере',cluster_out:'ухода из кластера',stock_low:'низкого остатка',ad_campaign:'смены кампании',ad_bid:'смены ставки',card_fail:'сбоя карточки',returns_unchecked:'непроверенных возвратов',cluster_refused:'отказа кластера',clearance:'распродажи',price_reason:'ручной смены цены',other:'ручного события'}
 const label=k=>names[k]||(k.startsWith('effect_')?'Прошлый эффект после ':'Дней после ')+(events[k.split('_').slice(1).join('_')]||k.split('_').slice(1).join('_'))
 const options=(xs,title)=>[...new Set(xs)].map(x=>'<option value="'+esc(x)+'">'+esc(x||title)+'</option>').join('')
@@ -22,7 +22,9 @@ function report(d){
  '<div id="panel" class="panel" hidden><input id="find" type="search" placeholder="Найти группу, SKU, артикул или название" aria-label="Поиск"><div id="list" class="list"></div><div class="row"><button id="clearSel">Сбросить выбор</button><button id="closeSel" class="primary">Готово</button></div></div>'+
  '<div id="chips" class="chips"></div><p><small id="scope"></small></p><div id="bars"></div></article><div id="details"></div>'+
  '<article><h2>Точность · все магазины</h2><small>'+m.test_from+' — '+m.test_to+' · '+m.days+' дн. с продажами · '+m.batches+' партий · '+fmt(m.units)+' шт.</small><div class="cards">'+
- [['Ошибка модели',m.mae],['По дню партии',m.curve],['Как вчера',m.lag]].map(([t,v])=>'<div>'+t+'<br><strong>'+fmt(v)+' п. п.</strong></div>').join('')+'</div><small>Меньше — лучше. Данные по дню партии есть для '+fmt(m.curve_coverage)+'% штук, за вчера — для '+fmt(m.lag_coverage)+'%. Для пропусков взята средняя скидка магазина за прошлые 28 дней, затем средняя по обучению.</small></article>'
+ [['Ошибка модели',m.mae],['По дню партии',m.curve],['Как вчера',m.lag]].map(([t,v])=>'<div>'+t+'<br><strong>'+fmt(v)+' п. п.</strong></div>').join('')+'</div>'+
+ (m.no_lag!=null?'<p><small>Смещение модели '+signed(m.bias)+' п. п. Без «Скидки вчера» ошибка '+fmt(m.no_lag)+' п. п., без признаков уровня магазина — '+fmt(m.no_shop)+' п. п.</small></p>':'')+
+ (d.segments?.length?'<details><summary>Точность по срезам</summary><div class="seg"><b>Срез</b><b>Штук</b><b>Модель</b><b>Как вчера</b><b>По дню партии</b><b>Смещение</b>'+d.segments.map(g=>'<span>'+esc(g.segment)+'</span><span>'+fmt(g.units)+'</span><span>'+fmt(g.mae)+'</span><span>'+fmt(g.lag)+'</span><span>'+fmt(g.curve)+'</span><span>'+signed(g.bias)+'</span>').join('')+'</div><small>Ошибка в п. п., меньше — лучше. Смещение: плюс — модель завышает скидку.</small></details>':'')+'<small>Меньше — лучше. Данные по дню партии есть для '+fmt(m.curve_coverage)+'% штук, за вчера — для '+fmt(m.lag_coverage)+'%. Для пропусков взята средняя скидка магазина за прошлые 28 дней, затем средняя по обучению.</small></article>'
  if(!demo && d.last.top10){
   const run=d.last
   const lines=['Аналитика Ozon '+d.version+' · '+run.started,
@@ -136,7 +138,7 @@ async function refresh(){
   current=r
   const n=ui.groups.length+ui.skus.length
   $('scope').textContent=(n?'Выбранные группы и товары':'Весь магазин '+ui.shop)+' · '+fmt(r.units)+' шт. за период проверки · средний вклад по модулю, п. п.'
-  $('bars').innerHTML=r.items.slice(0,10).map(i=>'<div class="factor"><div class="row"><span>'+esc(label(i.feature))+' <small>'+esc(i.direction)+'</small></span><b>'+fmt(i.magnitude)+'</b></div><div class="track"><div style="width:'+100*i.magnitude/r.items[0].magnitude+'%"></div></div></div>').join('')||'Нет продаж в выбранном за период проверки'
+  $('bars').innerHTML=r.items.slice(0,10).map(i=>'<div class="factor"><div class="row"><span>'+esc(label(i.feature))+' <small>'+esc(i.direction)+(i.filled<99.5?' · заполнено '+fmt(i.filled)+'%':'')+'</small></span><b>'+fmt(i.magnitude)+'</b></div><div class="track"><div style="width:'+100*i.magnitude/r.items[0].magnitude+'%"></div></div></div>').join('')||'Нет продаж в выбранном за период проверки'
   renderDetails(r)
  }catch(e){if(mine===token)$('scope').textContent=e.message}
 }
@@ -208,7 +210,7 @@ async function downloadReport(){
  $('dlstate').textContent='Готовлю…'
  try{
   const r=await fetch('/api/report',{method:'POST',headers:{'X-Ozon-ML':'1'},body:JSON.stringify({demo,shop:ui.shop,groups:ui.groups,skus:ui.skus,features,
-   labels:Object.fromEntries(features.map(f=>[f,label(f)])),separate:$('separate').checked,together:$('together').checked})})
+   labels:Object.fromEntries(current.items.map(i=>[i.feature,label(i.feature)])),separate:$('separate').checked,together:$('together').checked})})
   if(!r.ok)throw Error((await r.json()).error||'Ошибка запроса')
   const a=document.createElement('a')
   a.href=URL.createObjectURL(await r.blob())

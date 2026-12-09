@@ -31,7 +31,7 @@ DAY = KEY + ["day"]
 CATS = ["shop", "sku", "group_key", "category", "color_index_eod"]
 MART = """idx_ozon_value_eod idx_external_value_eod color_index_eod ozon_actions stock_available stock_clusters
 ads_expense drr_total position_category hits_view conv_tocart shop_review_avg local_index""".split()
-BASE = CATS + ["price", "delta", "ratio", "age", "weekday", "cancel", "premium",
+BASE = CATS + ["price", "delta", "ratio", "age", "since_first", "weekday", "cancel", "premium",
                "bank", "lag", "recent", "curve"] + [x for x in MART if x not in CATS] + \
        ["comp_ozon_gap", "comp_external_gap", "comp_ozon_change", "comp_external_change"]
 
@@ -84,16 +84,18 @@ def frame(db, today, forecast=False):
         x = pd.concat([x] + [future.assign(day=pd.Timestamp(today)+pd.Timedelta(days=i))
                              for i in range(2)], ignore_index=True)
     x = x.merge(read("""SELECT g.shop,g.sku,g.group_key,b.start_date,b.first_sale_date,b.first_price,
-                     coalesce(b.category,cast(p.type_id as text)) category
+                     coalesce(b.category,cast(p.type_id as text)) category,b.category batch_category
                      FROM sku_groups g LEFT JOIN discount_batch b USING(shop,group_key)
                      LEFT JOIN (SELECT shop,sku,max(type_id) type_id FROM dim_product
                                 GROUP BY shop,sku) p USING(shop,sku)"""), how="left", on=KEY)
     x = x.sort_values(DAY).reset_index(drop=True)
     x["first_price"] = pd.to_numeric(x.first_price,errors="coerce")
-    # Сведения о старте и первой цене доступны только после соответствующего дня.
+    # День 0 известен в сам день старта: на рабочую цену выходит продавец. Дни до старта
+    # не получают возраст, иначе в признак попала бы будущая дата старта.
     start = pd.to_datetime(x.start_date)
     first = pd.to_datetime(x.first_sale_date).fillna(start)
-    x["age"] = (x.day-start).dt.days.where((start<x.day) & (first<x.day))
+    x["age"] = (x.day-start).dt.days.where((start<=x.day) & (first<=x.day))
+    x["since_first"] = (x.day-first).dt.days.where(first<=x.day)
     x["weekday"] = x.day.dt.dayofweek
     # Сначала сдвиг внутри магазина и SKU, затем заполнение пропусков.
     # Строки будущих дат не дают новых наблюдений.
@@ -103,7 +105,7 @@ def frame(db, today, forecast=False):
     x[past] = shifted.groupby(keys).ffill()
     prior = x.groupby(KEY).price.shift()
     x["delta"] = 100*(x.price/prior-1)
-    x["ratio"] = (x.price/x.first_price.where(x.first_price>0)).where(x.age.notna())
+    x["ratio"] = (x.price/x.first_price.where(x.first_price>0)).where(x.since_first.notna())
     lag = x[DAY+["target"]].rename(columns={"target":"lag"})
     lag.day += pd.Timedelta(days=1)
     x = x.merge(lag, on=DAY, how="left")
@@ -120,10 +122,11 @@ def frame(db, today, forecast=False):
     x = x.merge(competitors(read(COMPETITORS)), on=DAY, how="left")
     # Строки shop не датированы. Восстанавливаем их медиану из тех же
     # позиций, привязанных к датированным строкам уровня group.
-    curve = read("""SELECT i.shop,d.day_n age,i.date_msk day,
+    curve = read("""SELECT i.shop,b.category batch_category,d.day_n age,i.date_msk day,
                       100.0*i.customer_price/i.price paid,sum(i.quantity) units
                    FROM hist_posting_item i
                    JOIN sku_groups g USING(shop,sku)
+                   LEFT JOIN discount_batch b ON b.shop=g.shop AND b.group_key=g.group_key
                    JOIN discount_curve d ON d.shop=g.shop AND d.group_key=g.group_key
                          AND d.level='group' AND d.date_msk=i.date_msk
                    LEFT JOIN hist_posting h USING(shop,scheme,posting_number)
@@ -131,7 +134,7 @@ def frame(db, today, forecast=False):
                      AND i.price>0 AND i.customer_price>0 AND i.quantity>0
                      AND coalesce(i.status,'') NOT LIKE 'cancelled%'
                      AND coalesce(h.status,'') NOT LIKE 'cancelled%'
-                   GROUP BY i.shop,d.day_n,i.date_msk,paid""")
+                   GROUP BY i.shop,b.category,d.day_n,i.date_msk,paid""")
     x["curve"] = historical_curve(x,curve)
     events = read("SELECT shop,sku,group_key,scope,type,date_msk day FROM events WHERE date_msk<?")
     events.day = pd.to_datetime(events.day)
@@ -201,15 +204,26 @@ def competitors(snap):
     return out
 
 
+CURVE_DAYS = 120
+
+
 def historical_curve(x,curve):
-    """Медиана по штукам до начала дня. Дерево Фенвика без размножения штук."""
+    """Медиана по штукам за CURVE_DAYS до начала дня: по категории партии, иначе по магазину."""
+    by_category = median_by(x,curve,["shop","batch_category","age"])
+    return np.where(np.isnan(by_category),median_by(x,curve,["shop","age"]),by_category)
+
+
+def median_by(x,curve,keys):
+    """Скользящая медиана без размножения штук: дерево Фенвика с добавлением и удалением."""
     result = np.full(len(x),np.nan)
-    if curve.empty:
+    if curve.empty or any(k not in curve or k not in x for k in keys):
         return result
+    curve = curve.dropna(subset=keys).copy()
     curve["day"] = pd.to_datetime(curve.day)
-    wanted = x.groupby(["shop","age"]).indices
+    wanted = x.groupby(keys,observed=True,dropna=True).indices
     dates = x.day.to_numpy()
-    for key,group in curve.groupby(["shop","age"]):
+    window = np.timedelta64(CURVE_DAYS,"D")
+    for key,group in curve.groupby(keys):
         if key not in wanted:
             continue
         group = group.sort_values("day")
@@ -217,19 +231,24 @@ def historical_curve(x,curve):
         tree = [0.]*(len(values)+1)
         times = group.day.to_numpy()
         weights = group.units.to_numpy()
+        def add(pos,sign):
+            i = int(ranks[pos])+1
+            while i<len(tree):
+                tree[i] += sign*float(weights[pos])
+                i += i & -i
         total = 0.
-        pos = 0
+        head = tail = 0
         ids = wanted[key]
         for idx in ids[np.argsort(dates[ids])]:
-            while pos<len(times) and times[pos]<dates[idx]:
-                i = int(ranks[pos])+1
-                weight = float(weights[pos])
-                total += weight
-                while i<len(tree):
-                    tree[i] += weight
-                    i += i & -i
-                pos += 1
-            if total:
+            while head<len(times) and times[head]<dates[idx]:
+                add(head,1)
+                total += float(weights[head])
+                head += 1
+            while tail<head and times[tail]<dates[idx]-window:
+                add(tail,-1)
+                total -= float(weights[tail])
+                tail += 1
+            if total>1e-9:
                 k,remaining = 0,total/2
                 step = 1 << (len(values).bit_length()-1)
                 while step:

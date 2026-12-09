@@ -60,6 +60,15 @@ class DetailsTest(unittest.TestCase):
                     bins = db.execute("""SELECT label,units FROM ml_dependence WHERE run_id=1 AND shop='М1'
                         AND grp=? AND feature=? ORDER BY seq""",(grp,got["feature"])).fetchall()
                     self.assertEqual([(b["label"],b["units"]) for b in got["bins"]],[tuple(b) for b in bins])
+                metrics = db.execute("SELECT bias,no_lag,no_shop FROM ml_metrics WHERE run_id=1").fetchone()
+                self.assertTrue(all(v is not None for v in metrics))
+                names = [r[0] for r in db.execute("SELECT segment FROM ml_segments WHERE run_id=1 ORDER BY seq")]
+                self.assertEqual(names[0],"Все дни")
+                self.assertEqual(db.execute("SELECT count(*) FROM ml_points WHERE run_id=1 AND pred IS NULL").fetchone()[0],0)
+                text = details.report(db,1,"М1",["Флешки 1"],[],["age"],{"age":"День партии"},together=False)
+                self.assertIn("Точность по срезам",text)
+                self.assertIn("Модель без «Скидки вчера»",text)
+                self.assertTrue(any(l.startswith("По датам;М1;Группа;Флешки 1") for l in text.splitlines()))
                 both = details.analyze(db,1,"М1",["Флешки 1"],["107"],"age")
                 one = details.analyze(db,1,"М1",["Флешки 1"],[],"age")
                 self.assertEqual(both["feature"],"age")
@@ -87,6 +96,16 @@ class DetailsTest(unittest.TestCase):
                     VALUES(2,?,?,'manual','running',?)""",(app.now().isoformat(),app.DEFAULT["path"],app.VERSION))
                 with self.assertRaisesRegex(ValueError,"по всем магазинам"):
                     app.process(db,source,2,app.now().date(),dict(days=200,gain=10))
+
+    def test_missing_values_bin(self):
+        import details
+        import pandas as pd
+        v = pd.Series([1.,2.,None,None])
+        out = details.intervals(v,pd.Series([.1,.2,.3,.5]),pd.Series([10.,20,30,40]),pd.Series([1,1,1,3]))
+        self.assertEqual(out[-1]["label"],"нет данных")
+        self.assertEqual(out[-1]["units"],4)
+        self.assertAlmostEqual(out[-1]["effect"],.45)
+        self.assertEqual(sum(b["units"] for b in out),6)
 
     def test_closed_event_windows(self):
         with closing(sqlite3.connect(":memory:")) as db:
