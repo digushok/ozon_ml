@@ -5,7 +5,6 @@ import subprocess
 import sys
 import threading
 import time
-import traceback
 from contextlib import contextmanager, closing
 from datetime import datetime, timezone, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -167,6 +166,10 @@ def state(demo):
             import details
             out.update(results(db,last['id']))
             out.update(details.get(db,last['id'],demo))
+            m = out["metrics"]
+            if m["history"] < cfg["days"] or m["gain"] < cfg["gain"]:
+                m["preliminary"] = 1
+            out["stale"] = last["started"][:10]!=str(now().date())
         return out
 
 
@@ -208,7 +211,10 @@ class Handler(BaseHTTPRequestHandler):
                 days,gain = int(data["days"]),float(data["gain"])
                 if not 1<=days<=3650 or not 0<=gain<=100:
                     raise ValueError("Проверьте пороги")
-                with LOCK_CONFIG(), local() as db:
+                with config_lock(), local() as db:
+                    if db.execute("SELECT 1 FROM sqlite_master WHERE name='ml_predictions'").fetchone():
+                        db.execute("UPDATE ml_predictions SET preliminary=1")
+                        db.execute("UPDATE ml_metrics SET preliminary=1 WHERE run_id IN (SELECT run_id FROM ml_predictions)")
                     db.execute("REPLACE INTO settings VALUES(1,?)",
                                (json.dumps(dict(path=str(path),at=at,days=days,gain=gain)),))
             elif self.path=="/api/start":

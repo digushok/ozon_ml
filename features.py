@@ -104,31 +104,21 @@ def frame(db, today, forecast=False):
     for col in MART:
         if col not in CATS:
             x[col] = pd.to_numeric(x[col], errors="coerce")
-    curve = read("""SELECT shop,day_n age,date_msk day,ozon_disc_median value,units
-                    FROM discount_curve WHERE level='group' AND date_msk<? AND day_n>=0
-                    AND units>0 AND ozon_disc_median IS NOT NULL""")
-    curve["day"] = pd.to_datetime(curve.day)
-    x["curve"] = np.nan
-    # Накопительная медиана по партиям с тем же возрастом, строго до дня строки.
-    from bisect import insort
-    look = x.groupby(["shop","age"]).groups
-    for key, group in curve.groupby(["shop","age"]):
-        if key not in look:
-            continue
-        rows = iter(group.sort_values("day")[["day","value","units"]].itertuples(index=False))
-        row, past = next(rows, None), []
-        for day, ids in x.loc[look[key]].groupby("day").groups.items():
-            while row and row.day < day:
-                insort(past, (row.value, row.units))
-                row = next(rows, None)
-            if past:
-                total = sum(w for _,w in past)
-                acc = 0
-                for val,w in past:
-                    acc += w
-                    if 2*acc > total:
-                        x.loc[ids,"curve"] = val
-                        break
+    # Строки shop не датированы. Восстанавливаем их медиану из тех же
+    # позиций, привязанных к датированным строкам уровня group.
+    curve = read("""SELECT i.shop,d.day_n age,i.date_msk day,
+                      100.0*i.customer_price/i.price paid,sum(i.quantity) units
+                   FROM hist_posting_item i
+                   JOIN sku_groups g USING(shop,sku)
+                   JOIN discount_curve d ON d.shop=g.shop AND d.group_key=g.group_key
+                         AND d.level='group' AND d.date_msk=i.date_msk
+                   LEFT JOIN hist_posting h USING(shop,scheme,posting_number)
+                   WHERE i.scheme='FBO' AND i.date_msk<? AND d.day_n>=0
+                     AND i.price>0 AND i.customer_price>0 AND i.quantity>0
+                     AND coalesce(i.status,'') NOT LIKE 'cancelled%'
+                     AND coalesce(h.status,'') NOT LIKE 'cancelled%'
+                   GROUP BY i.shop,d.day_n,i.date_msk,paid""")
+    x["curve"] = historical_curve(x,curve)
     events = read("SELECT shop,sku,group_key,scope,type,date_msk day FROM events WHERE date_msk<?")
     events.day = pd.to_datetime(events.day)
     x = x.sort_values("day").reset_index(drop=True)
@@ -181,3 +171,44 @@ def frame(db, today, forecast=False):
     for c in CATS:
         x[c] = x[c].astype("string").astype("category")
     return x, cols
+
+
+def historical_curve(x,curve):
+    """Медиана по штукам до начала дня. Дерево Фенвика без размножения штук."""
+    result = np.full(len(x),np.nan)
+    if curve.empty:
+        return result
+    curve["day"] = pd.to_datetime(curve.day)
+    wanted = x.groupby(["shop","age"]).indices
+    dates = x.day.to_numpy()
+    for key,group in curve.groupby(["shop","age"]):
+        if key not in wanted:
+            continue
+        group = group.sort_values("day")
+        values, ranks = np.unique(group.paid.to_numpy(),return_inverse=True)
+        tree = [0.]*(len(values)+1)
+        times = group.day.to_numpy()
+        weights = group.units.to_numpy()
+        total = 0.
+        pos = 0
+        ids = wanted[key]
+        for idx in ids[np.argsort(dates[ids])]:
+            while pos<len(times) and times[pos]<dates[idx]:
+                i = int(ranks[pos])+1
+                weight = float(weights[pos])
+                total += weight
+                while i<len(tree):
+                    tree[i] += weight
+                    i += i & -i
+                pos += 1
+            if total:
+                k,remaining = 0,total/2
+                step = 1 << (len(values).bit_length()-1)
+                while step:
+                    j = k+step
+                    if j<len(tree) and tree[j]<remaining:
+                        remaining -= tree[j]
+                        k = j
+                    step >>= 1
+                result[idx] = round(100-values[k],2)
+    return result
