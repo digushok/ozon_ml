@@ -65,6 +65,8 @@ def frame(db, today, forecast=False):
     x = read(ORDERS)
     if x.empty or not x.units.sum():
         raise ValueError("Нет завершённых заказов FBO с ценой покупателя")
+    for c in ["price","cancel","premium","bank","target","units"]:
+        x[c] = pd.to_numeric(x[c],errors="coerce")
     x.day = pd.to_datetime(x.day)
     if forecast:
         future = x.drop_duplicates(KEY, keep="last")[KEY]
@@ -76,6 +78,7 @@ def frame(db, today, forecast=False):
                      LEFT JOIN (SELECT shop,sku,max(type_id) type_id FROM dim_product
                                 GROUP BY shop,sku) p USING(shop,sku)"""), how="left", on=KEY)
     x = x.sort_values(DAY).reset_index(drop=True)
+    x["first_price"] = pd.to_numeric(x.first_price,errors="coerce")
     x["age"] = (x.day-pd.to_datetime(x.start_date)).dt.days
     x.loc[x.age < 0, "age"] = np.nan
     x["weekday"] = x.day.dt.dayofweek
@@ -144,6 +147,37 @@ def frame(db, today, forecast=False):
             last = pd.merge_asof(x[keys+["day"]], e, by=keys, left_on="day",
                                  right_on="last", allow_exact_matches=False)["last"]
             x[col] = np.fmin(x[col], (x.day-last).dt.days)
+    # Недатированные эффекты нельзя подмешивать в историю. Восстанавливаем
+    # их по закончившимся окнам, выбирая кратчайшее окно каждого типа.
+    windows = read("""SELECT shop,type,hours,date(after_to,'+3 hours') day,
+                       ozon_disc_change effect FROM event_windows WHERE complete=1
+                       AND ozon_disc_change IS NOT NULL AND date(after_to,'+3 hours')<?""")
+    windows["day"] = pd.to_datetime(windows.day)
+    for typ,sub in windows.groupby("type"):
+        event = "event_"+typ
+        if event not in x:
+            continue
+        col = "effect_"+typ
+        sub = sub[sub.hours==sub.hours.min()].sort_values("day").copy()
+        sub["value"] = sub.groupby("shop").effect.transform(lambda v:v.expanding().median())
+        history = pd.merge_asof(x[["shop","day"]],sub[["shop","day","value"]],
+                                by="shop",on="day",allow_exact_matches=False)
+        x[col] = history.value.where(x[event].notna())
+        cols.append(col)
+    if forecast:
+        for shop,val in db.execute("""SELECT shop,ozon_disc_mean FROM discount_recent
+                       WHERE days=28 AND date_to=? AND ozon_disc_mean IS NOT NULL""",
+                       (str((pd.Timestamp(today)-pd.Timedelta(days=1)).date()),)):
+            x.loc[(x.shop==shop)&(x.day>=pd.Timestamp(today)),"recent"] = val
+        # Использовать итог только если все его окна заведомо в прошлом.
+        for shop,typ,val in db.execute("""SELECT d.shop,d.type,d.disc_change_median
+            FROM discount_event_effect d JOIN event_windows w USING(shop,type,hours)
+            WHERE w.complete=1 AND w.ozon_disc_change IS NOT NULL
+            GROUP BY d.shop,d.type,d.hours
+            HAVING max(date(w.after_to,'+3 hours'))<? ORDER BY d.hours DESC""",(str(today),)):
+            if "effect_"+typ in cols:
+                x.loc[(x.shop==shop)&(x.day>=pd.Timestamp(today))&
+                      x["event_"+typ].notna(),"effect_"+typ] = val
     for c in CATS:
         x[c] = x[c].astype("string").astype("category")
     return x, cols

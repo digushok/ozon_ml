@@ -3,6 +3,33 @@ from datetime import timedelta
 from random import Random
 
 SCHEMA = """
+CREATE TABLE event_windows(
+  "shop" TEXT,
+  "event_key" TEXT,
+  "hours" INTEGER,
+  "type" TEXT,
+  "scope" TEXT,
+  "sku" INTEGER,
+  "group_key" TEXT,
+  "date_msk" TEXT,
+  "before_from" TEXT,
+  "before_to" TEXT,
+  "after_from" TEXT,
+  "after_to" TEXT,
+  "complete" INTEGER,
+  "orders_before" REAL,
+  "orders_after" REAL,
+  "orders_change_pct" REAL,
+  "seller_price_before" REAL,
+  "seller_price_after" REAL,
+  "buyer_price_before" REAL,
+  "buyer_price_after" REAL,
+  "ozon_disc_before" REAL,
+  "ozon_disc_after" REAL,
+  "ozon_disc_change" REAL,
+  "group_share_before" REAL,
+  "group_share_after" REAL,
+  "collected_at" TEXT);
 CREATE TABLE runs(
   "run_id" INTEGER,
   "trigger" TEXT,

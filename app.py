@@ -67,8 +67,14 @@ def worker(run):
 def process(db,src,run,today,cfg):
     from features import frame
     from model import train
-    x,cols = frame(src,today)
-    train(db,x,cols,run,today,cfg)
+    import details
+    db.executescript(details.SCHEMA)
+    x,cols = frame(src,today,forecast=True)
+    _,te,sh = train(db,x,cols,run,today,cfg)
+    details.dependence(db,run,te,sh)
+    details.explain(db,run,today,te,sh)
+    is_demo = db.execute("SELECT source FROM ml_runs WHERE id=?",(run,)).fetchone()[0]=="demo"
+    details.forecast(db,x,cols,run,today,is_demo)
     db.execute("UPDATE ml_runs SET rows=?,features=?,status='ok' WHERE id=?",
                (int(x.target.count()),len(cols),run))
 
@@ -158,7 +164,9 @@ def state(demo):
                    last=dict(last) if last else None)
         if last:
             from model import results
+            import details
             out.update(results(db,last['id']))
+            out.update(details.get(db,last['id'],demo))
         return out
 
 

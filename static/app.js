@@ -11,7 +11,7 @@ async function api(path,obj){
 const fmt=x=>Number(x).toLocaleString('ru',{maximumFractionDigits:2})
 const names={shop:'Магазин',sku:'Товар',group_key:'Группа',category:'Категория',color_index_eod:'Цвет индекса',price:'Цена продавца, ₽',delta:'Изменение цены, %',ratio:'Цена к первой продаже',age:'День партии',weekday:'День недели (пн = 0)',cancel:'Доля отмен',premium:'Доля Premium',bank:'Доля карт Ozon',lag:'Скидка вчера, %',recent:'Скидка магазина за 28 дней',curve:'Скидка по возрасту партии',idx_ozon_value_eod:'Индекс цены',ozon_actions:'Акции',stock_available:'Остаток, шт.',stock_clusters:'Кластеры с остатком',ads_expense:'Реклама, ₽',drr_total:'ДРР',position_category:'Позиция',hits_view:'Показы',conv_tocart:'Конверсия',shop_review_avg:'Рейтинг магазина',local_index:'Локальность'}
 const events={seller_price:'смены цены',buyer_price:'смены цены покупателя',action_in:'входа в акцию',action_out:'выхода из акции',auto_action:'автоакции',price_index:'изменения индекса',cluster_in:'появления в кластере',cluster_out:'ухода из кластера',stock_low:'низкого остатка',ad_campaign:'смены кампании',ad_bid:'смены ставки',card_fail:'сбоя карточки',returns_unchecked:'непроверенных возвратов',cluster_refused:'отказа кластера',clearance:'распродажи',price_reason:'ручной смены цены',other:'ручного события'}
-const label=k=>names[k]||'Дней после '+(events[k.slice(6)]||k.slice(6))
+const label=k=>names[k]||(k.startsWith('effect_')?'Прошлый эффект после ':'Дней после ')+(events[k.split('_').slice(1).join('_')]||k.split('_').slice(1).join('_'))
 const options=(xs,title)=>[...new Set(xs)].map(x=>'<option value="'+esc(x)+'">'+esc(x||title)+'</option>').join('')
 function report(d){
  if(!d.last){$('result').innerHTML='<article><h2>Первый расчёт</h2>Нажмите «Обучить сейчас» или «Демо», чтобы посмотреть пример на вымышленных заказах.</article>';return}
@@ -28,7 +28,7 @@ function report(d){
  $('grp').onchange=()=>{
   const rows=d.items.filter(i=>i.shop===$('shop').value&&i.grp===$('grp').value)
   $('bars').innerHTML=rows.slice(0,10).map(i=>'<div class="factor"><div class="row"><span>'+esc(label(i.feature))+' <small>'+esc(i.direction)+'</small></span><b>'+fmt(i.magnitude)+'</b></div><div class="track"><div style="width:'+100*i.magnitude/rows[0].magnitude+'%"></div></div></div>').join('')||'Нет заметных вкладов'
-  if(typeof details==='function')details(d,rows)
+  renderDetails(d,rows)
  }
  $('shop').onchange()
 }
@@ -60,3 +60,34 @@ $('demo').onclick=()=>{demo=!demo;$('error').textContent='';if(demo)post('start'
 $('run').onclick=()=>post('start',{demo})
 form.onsubmit=async e=>{e.preventDefault();if(await post('config',Object.fromEntries(new FormData(form))))document.querySelector('output').textContent='Сохранено'}
 load()
+
+const signed=v=>(v>0?'+':'')+fmt(v)
+function renderDetails(d,rows){
+ const shop=$('shop').value, group=$('grp').value
+ const bins=d.bins.filter(b=>b.shop===shop&&b.grp===group)
+ const changes=d.changes.filter(b=>b.shop===shop&&(!group||b.grp===group))
+ const predictions=d.predictions.filter(p=>p.shop===shop&&(!group||p.grp===group))
+ const skus=[...changes,...predictions].map(p=>p.sku).sort()
+ $('details').innerHTML='<article><div class="row"><h2>Как скидка зависит от фактора</h2><select id="feature" aria-label="Фактор">'+
+ rows.filter(i=>bins.some(b=>b.feature===i.feature)).map(i=>'<option value="'+esc(i.feature)+'">'+esc(label(i.feature))+'</option>').join('')+
+ '</select></div><p><small>Слева от нуля фактор снижает оценку модели, справа — повышает. Рядом указана фактическая скидка.</small></p><div id="chart"></div></article>'+
+ '<article><div class="row"><h2>Почему изменилась скидка вчера</h2><select aria-label="Товар" id="sku">'+options(skus)+'</select></div><div id="change"></div><div id="future"></div></article>'
+ $('feature').onchange=()=>{
+  const points=bins.filter(b=>b.feature===$('feature').value)
+  const max=Math.max(...points.map(p=>Math.abs(p.effect)),0.001)
+  $('chart').innerHTML=points.map(p=>{
+   const width=Math.abs(p.effect)*50/max
+   return '<div class="bin"><span>'+esc(p.label)+'<br><small>'+fmt(p.units)+' шт.</small></span><div class="axis"><i style="background:'+(p.effect<0?'#c2683c':'#109576')+';left:'+(p.effect<0?50-width:50)+'%;width:'+width+'%"></i></div><span>'+signed(p.effect)+' п. п.<br><small>Факт '+fmt(p.discount)+'%</small></span></div>'
+  }).join('')||'Нет значений за период проверки'
+ }
+ $('sku').onchange=()=>{
+  const a=changes.filter(c=>c.sku===$('sku').value),r=a[0]
+  $('change').innerHTML=!r?'<p>Нет продаж с известной оплатой за оба дня.</p>':
+  '<p>'+esc(r.day)+' к предыдущему дню · факт <b>'+signed(r.actual)+' п. п.</b></p><p>Модель объясняет '+signed(r.estimated)+' п. п. Остаток '+signed(r.actual-r.estimated)+' п. п.</p>'+
+  a.filter(c=>Math.abs(c.effect)>=0.005).map(c=>'<div class="entry row"><span>'+esc(label(c.feature))+'<br><small>'+esc(c.old_value)+' → '+esc(c.new_value)+'</small></span><b>'+signed(c.effect)+' п. п.</b></div>').join('')
+  const future=predictions.filter(p=>p.sku===$('sku').value)
+  $('future').innerHTML=future.length?'<h2>Ожидаемая скидка</h2><div class="cards">'+future.map(p=>'<div>'+esc(p.date_msk)+'<br><strong>'+fmt(p.discount_pct)+'%</strong></div>').join('')+'</div><small>При последней известной цене продавца. На второй день вместо вчерашней скидки используется прогноз на первый. Точность этих прогнозов отдельно не проверялась.</small>':''
+ }
+ $('feature').onchange()
+ $('sku').onchange()
+}
