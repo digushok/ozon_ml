@@ -227,7 +227,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 @contextmanager
-def LOCK_CONFIG():
+def config_lock():
     if not LOCK.acquire(False):
         raise ValueError("Дождитесь окончания расчёта")
     try:
