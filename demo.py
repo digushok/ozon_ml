@@ -371,8 +371,8 @@ def generate(db, today, days=154):
                               quantity,price,customer_price) VALUES(?,?,'FBO','delivered',?,?,?,?,?)""",
                            (*key,sku,day,q,price,price*(1-discount/100)))
                 db.execute("""INSERT INTO mart_daily_sku(shop,sku,date_msk,stock_available,ads_expense,
-                             color_index_eod,ozon_actions) VALUES(?,?,?,?,?,?,?)""",
-                           (shop,sku,day,150-i,rng.randint(0,200),"GREEN",i%2))
+                             color_index_eod,ozon_actions,content_rating) VALUES(?,?,?,?,?,?,?,?)""",
+                           (shop,sku,day,150-i,rng.randint(0,200),"GREEN",i%2,60+(sku%4)*10))
                 for hour,share in ((9,rival.uniform(.85,1.1)),(21,rival.uniform(.85,1.1))):
                     db.execute("""INSERT INTO snap_price(shop,slot,snapshot_at,date_msk,sku,price,
                                   marketing_seller_price,idx_ozon_min_price,idx_external_min_price)

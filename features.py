@@ -30,7 +30,8 @@ KEY = ["shop", "sku"]
 DAY = KEY + ["day"]
 CATS = ["shop", "sku", "group_key", "category", "color_index_eod"]
 MART = """idx_ozon_value_eod idx_external_value_eod color_index_eod ozon_actions stock_available stock_clusters
-ads_expense drr_total position_category hits_view conv_tocart shop_review_avg local_index""".split()
+ads_expense drr_total position_category hits_view conv_tocart shop_review_avg local_index
+content_rating""".split()
 BASE = CATS + ["price", "delta", "ratio", "age", "since_first", "weekday", "cancel", "premium",
                "bank", "lag", "recent", "curve"] + [x for x in MART if x not in CATS] + \
        ["comp_ozon_gap", "comp_external_gap", "comp_ozon_change", "comp_external_change"]
