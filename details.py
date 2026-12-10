@@ -229,7 +229,8 @@ def number(v):
     return "" if v is None or pd.isna(v) else (f"{v:.2f}".replace(".",",") if isinstance(v,float) else str(v))
 
 
-def report(db,run,shop,groups,skus,features,labels,separate=True,together=True,demo=False,title="",window=3):
+def report(db,run,shop,groups,skus,features,labels,separate=True,together=True,demo=False,title="",window=3,
+           batches=False):
     """CSV для Excel: точность по неделям, заполненность, важность, интервалы и дни по каждому объекту,
     прогноз, объяснение для товаров на одной карточке и «до и после» по событиям."""
     base,x,sh = load_points(db,run,shop)
@@ -330,7 +331,7 @@ def report(db,run,shop,groups,skus,features,labels,separate=True,together=True,d
         if (not groups and not skus) or g in groups or k in skus:
             w.writerow(["Прогноз",place,"Товар",group_title(g),sku_title(k),"","","",day,"","",number(value)])
     advised(w,db,run,shop,pick,place,sku_title,labels)
-    explained(w,ex.analyze(db,run,shop,pick,window),place,sku_title,labels)
+    explained(w,ex.analyze(db,run,shop,pick,window,batches),place,sku_title,labels)
     return "\ufeff"+out.getvalue()
 
 
@@ -377,7 +378,8 @@ def explained(w,r,place,sku_title,labels):
     """Разделы режима «Объяснение» и «до и после» в отчёте CSV."""
     if not r["products"]:
         w.writerow([])
-        w.writerow(["Объяснение","Нет товаров на одной карточке в выбранном. Карты и флешки идут партиями — их объясняет «День партии»."])
+        w.writerow(["Объяснение","Нет товаров на одной карточке в выбранном. Карты и флешки идут партиями — "
+                    "включите «Товары партиями» в «Объяснении»."])
         return
     w.writerow([])
     w.writerow(["Объяснение: использует данные того же дня, для прогноза не годится"])
@@ -392,6 +394,14 @@ def explained(w,r,place,sku_title,labels):
         for d in p["series"]:
             w.writerow(["Объяснение: по дням",place,title,"","","",d["day"],number(d["units"]),number(d["target"]),
                         number(d["background"]),number(d["pred"]),flag])
+    if r["curve"]["rows"]:
+        w.writerow(["Раздел","Магазин","Товары","День партии","Партий","Штук","Скидка, %","Оценка модели, %","Вклад дня партии от средней, %","Дата распродажи"])
+        for c in r["curve"]["rows"]:
+            w.writerow(["Объяснение: день партии",place,"Выбранные партии",c["age"],c["batches"],number(c["units"]),
+                        number(c["target"]),number(c["pred"]),number(c["effect"]),""])
+        for c in r["curve"]["sales"]:
+            w.writerow(["Объяснение: день партии",place,"Выбранные партии",c["age"],"",number(c["units"]),
+                        number(c["target"]),"","",c["day"]])
     w.writerow([])
     w.writerow(["До и после · окно "+str(r["window"])+" дн. до и после, день события не берётся · эффект = изменение скидки "
                 "товара − изменение фона Озона"])

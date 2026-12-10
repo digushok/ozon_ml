@@ -412,6 +412,12 @@ def generate(db, today, days=154):
             group = ("Флешки" if sku < 105 else "Карты") + " " + str((sku-101)//2+1)
             start = today - timedelta(days=days-(sku-101)//2*8)
             db.execute("INSERT INTO sku_groups(shop,sku,group_key) VALUES(?,?,?)",(shop,sku,group))
+            # В группе-партии два объёма: младший и старший.
+            kind,volume = ("Флешка",(32,64)[sku%2==0]) if sku<105 else ("Карта памяти",(64,128)[sku%2==0])
+            db.execute("INSERT INTO dim_product(shop,sku,name,type_id,description_category_id) VALUES(?,?,?,?,1)",
+                       (shop,sku,kind+" "+str(volume)+" ГБ",800+(sku>=105)))
+            if shop=="Северный" and sku in (101,105):
+                db.execute("INSERT INTO dim_category VALUES(1,'Электроника',?,?,NULL)",(800+(sku>=105),kind))
             if sku % 2:
                 db.execute("""INSERT INTO discount_batch(shop,group_key,start_date,first_price,category)
                               VALUES(?,?,?,?,?)""",(shop,group,str(start),1000,group.split()[0]))
@@ -421,7 +427,7 @@ def generate(db, today, days=154):
                 key = (shop,str(sku)+"-"+day)
                 price = rng.randrange(7,15)*100
                 discount = 12 + (previous_price-700)*.025 + (4 if shop=="Южный" else 0) + rng.uniform(-.5,.5) + \
-                    wave(start+timedelta(days=i), sales)
+                    wave(start+timedelta(days=i), sales) + curve(i)
                 previous_price = price
                 q = rng.randint(1,5)
                 db.execute("""INSERT INTO hist_posting(shop,posting_number,scheme,status,is_premium,is_ozon_bank)
@@ -464,6 +470,11 @@ def generate(db, today, days=154):
         avg(100*(1-customer_price/price)) FROM hist_posting_item i JOIN sku_groups g USING(shop,sku)
         JOIN discount_batch b USING(shop,group_key) GROUP BY i.shop,g.group_key,i.date_msk""")
     db.commit()
+
+
+def curve(i):
+    """Скидка по дню партии: в начале акции выше, затем спадает. До акции (первые 2 дня) — без надбавки."""
+    return 10*math.exp(-(i-2)/40) if i >= 2 else 0.
 
 
 def trend(day, first):

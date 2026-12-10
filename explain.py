@@ -2,6 +2,7 @@
 
 Объяснение не прогноз: фон Озона берётся за тот же день. В прогнозную модель ничего отсюда не входит."""
 import json
+import re
 
 import numpy as np
 import pandas as pd
@@ -15,7 +16,8 @@ CREATE TABLE IF NOT EXISTS ml_fill(run_id INTEGER,shop TEXT,sku TEXT,feature TEX
  distinct_values INTEGER,first_day TEXT,PRIMARY KEY(run_id,shop,sku,feature));
 CREATE TABLE IF NOT EXISTS ml_explain_points(run_id INTEGER,shop TEXT,sku TEXT,grp TEXT,day TEXT,units REAL,
  target REAL,background REAL,pred REAL,x TEXT,shap TEXT,PRIMARY KEY(run_id,shop,sku,day));
-CREATE TABLE IF NOT EXISTS ml_explain_sku(run_id INTEGER,shop TEXT,sku TEXT,days INTEGER,PRIMARY KEY(run_id,shop,sku));
+CREATE TABLE IF NOT EXISTS ml_explain_sku(run_id INTEGER,shop TEXT,sku TEXT,days INTEGER,batch INTEGER DEFAULT 0,
+ PRIMARY KEY(run_id,shop,sku));
 CREATE TABLE IF NOT EXISTS ml_events(run_id INTEGER,shop TEXT,sku TEXT,grp TEXT,day TEXT,type TEXT,detail TEXT,
  window INTEGER,before REAL,after REAL,bg_before REAL,bg_after REAL,effect REAL,status TEXT);
 CREATE INDEX IF NOT EXISTS ml_events_run ON ml_events(run_id,shop);
@@ -34,6 +36,67 @@ NOTE_BATCH = "только у товаров партиями"
 NOTE_EVENTS = "событий этого типа не было"
 BATCH_ONLY = {"age", "since_first", "before_action", "presale_days", "curve_jump", "lag_gap", "ratio"}
 IDS = {"shop", "sku", "group_key", "category"}
+# Товары партиями (с 0.9.1): своя модель, вся жизнь партии, разница цены с соседними объёмами группы.
+NEIGHBORS = ["vol_down_gap", "vol_up_gap"]
+BATCH_HISTORY_DAYS = 400
+MIN_BATCH_DAYS = 21
+VOLUME = re.compile(r"(\d+(?:[.,]\d+)?)\s*(тб|tb|гб|gb|мб|mb)(?![a-zа-я])")
+
+
+def schema(db):
+    db.executescript(SCHEMA)
+    if "batch" not in {r[1] for r in db.execute("PRAGMA table_info(ml_explain_sku)")}:
+        db.execute("ALTER TABLE ml_explain_sku ADD COLUMN batch INTEGER DEFAULT 0")
+
+
+def volume(text):
+    """Объём в ГБ из названия или артикула: «Карта 64 ГБ», «128GB», «1 ТБ»."""
+    m = VOLUME.search(str(text or "").lower())
+    if not m:
+        return None
+    v = float(m.group(1).replace(",", "."))
+    return v*1024 if m.group(2) in ("тб", "tb") else v/1024 if m.group(2) in ("мб", "mb") else v
+
+
+def volumes(src):
+    out = {}
+    for q in ["SELECT shop,sku,name FROM dim_product", "SELECT shop,sku,offer_id FROM dim_product",
+              "SELECT shop,sku,name FROM mart_daily_sku WHERE name IS NOT NULL GROUP BY shop,sku",
+              "SELECT shop,sku,offer_id FROM mart_daily_sku WHERE offer_id IS NOT NULL GROUP BY shop,sku"]:
+        try:
+            for s, k, t in src.execute(q):
+                v = volume(t)
+                if v and (str(s), str(k)) not in out:
+                    out[(str(s), str(k))] = v
+        except Exception:
+            pass
+    return out
+
+
+def neighbors(src, today):
+    """Разница цены продавца с ближайшим меньшим и большим объёмом той же группы магазина на тот же день, ₽.
+    Цена — на конец прошлого дня, как остальные значения витрины."""
+    vol = volumes(src)
+    cols = ["shop", "sku", "day"]+NEIGHBORS
+    try:
+        groups = pd.read_sql_query("SELECT shop,sku,group_key FROM sku_groups WHERE group_key IS NOT NULL", src)
+        price = pd.read_sql_query("""SELECT shop,sku,date_msk day,seller_price_eod price FROM mart_daily_sku
+                                     WHERE date_msk<? AND seller_price_eod>0""", src, params=[str(today)])
+    except Exception:
+        return pd.DataFrame(columns=cols)
+    for d in (groups, price):
+        d["shop"], d["sku"] = d.shop.astype(str), d.sku.astype(str)
+    p = price.merge(groups, on=["shop", "sku"])
+    p["vol"] = [vol.get((s, k)) for s, k in zip(p.shop, p.sku)]
+    p = p.dropna(subset=["vol"])
+    if p.empty:
+        return pd.DataFrame(columns=cols)
+    p["day"] = pd.to_datetime(p.day)+pd.Timedelta(days=1)
+    by = p.groupby(["shop", "group_key", "day", "vol"], as_index=False).price.mean().sort_values(["shop", "group_key", "day", "vol"])
+    g = by.groupby(["shop", "group_key", "day"])
+    by["vol_down_gap"] = by.price-g.price.shift(1)
+    by["vol_up_gap"] = g.price.shift(-1)-by.price
+    return p.merge(by.drop(columns="price"), on=["shop", "group_key", "day", "vol"])[cols]
 
 
 def words(text):
@@ -95,7 +158,7 @@ def chosen(x, src, cfg):
 
 def fill(db, run, x, cols):
     """Заполненность признаков по товарам: дни с продажами, заполнено, разных значений, с какой даты."""
-    db.executescript(SCHEMA)
+    schema(db)
     feats = [c for c in cols if c not in IDS and c in x]
     hist = x[x.target.notna()]
     if hist.empty:
@@ -163,39 +226,54 @@ def baseline(xe, fill_value):
     return (xe.background+merged.gap.fillna(0.)).fillna(fill_value)
 
 
-def run(db, src, run_id, x, cols, today, cfg):
-    """Обучение и проверка режима «Объяснение», точки для графиков и события «до и после»."""
-    db.executescript(SCHEMA)
-    end = pd.Timestamp(today)
-    keep = chosen(x, src, cfg)
-    hist = x[x.target.notna() & (x.day < end)]
-    mine = pd.Series([(str(s), str(k)) in keep for s, k in zip(hist.shop, hist.sku)], index=hist.index)
-    xe = hist[mine.to_numpy()].copy()
-    if xe.empty:
-        return
+def explain_part(db, run_id, xe, cols, end, mode, history, batch):
+    """Модель объяснения на части товаров: проверка по неделям, точки для графиков и важности."""
     days = xe.groupby([xe.shop.astype(str), xe.sku.astype(str)], observed=True).day.nunique()
-    db.executemany("INSERT INTO ml_explain_sku VALUES(?,?,?,?)",
-                   [(run_id, s, k, int(n)) for (s, k), n in days.items()])
-    ecols = [c for c in cols if c not in DROP and not c.startswith("effect_")]+EXTRA
+    db.executemany("INSERT INTO ml_explain_sku(run_id,shop,sku,days,batch) VALUES(?,?,?,?,?)",
+                   [(run_id, s, k, int(n), batch) for (s, k), n in days.items()])
     fill_value = mean(xe.target, xe.units)
     base = baseline(xe, fill_value)
-    pred, _, _ = rolling(xe, ecols, "level", end, minimum=20)
+    pred, _, _ = rolling(xe, cols, "level", end, minimum=20)
     te = xe[pred.notna()]
     if len(te):
-        save_weeks(db, run_id, "explain", week_rows(te, pred[te.index], end, dict(base=base[te.index])))
-    final = Model(xe, ecols, "level")
-    part = xe[xe.day >= end-pd.Timedelta(days=HISTORY_DAYS)].copy()
-    sh = contributions(final.booster, part, ecols)
+        save_weeks(db, run_id, mode, week_rows(te, pred[te.index], end, dict(base=base[te.index])))
+    final = Model(xe, cols, "level")
+    part = xe[xe.day >= end-pd.Timedelta(days=history)].copy()
+    sh = contributions(final.booster, part, cols)
     part["pred"] = final.predict(part)
-    vals = part[ecols].astype(object).where(part[ecols].notna(), None)
+    vals = part[cols].astype(object).where(part[cols].notna(), None)
     db.executemany("INSERT INTO ml_explain_points VALUES(?,?,?,?,?,?,?,?,?,?,?)",
         [(run_id, str(s), str(k), "" if pd.isna(g) else str(g), str(d.date()), float(u), float(t),
           None if pd.isna(b) else float(b), float(p), json.dumps(v, ensure_ascii=False, default=float), json.dumps(c))
          for s, k, g, d, u, t, b, p, v, c in zip(part.shop, part.sku, part.group_key, part.day, part.units,
                                                 part.target, part.background, part.pred,
                                                 vals.to_dict("records"), sh.round(5).to_dict("records"))])
-    adv.save(db, run_id, adv.scenarios(final, xe, ecols))
-    events(db, src, run_id, hist[mine.to_numpy()], today, cfg)
+    return final
+
+
+def run(db, src, run_id, x, cols, today, cfg):
+    """Обучение и проверка режима «Объяснение», точки для графиков и события «до и после».
+    Товары на одной карточке и товары партиями — разными моделями."""
+    schema(db)
+    end = pd.Timestamp(today)
+    keep = chosen(x, src, cfg)
+    hist = x[x.target.notna() & (x.day < end)]
+    mine = pd.Series([(str(s), str(k)) in keep for s, k in zip(hist.shop, hist.sku)], index=hist.index).to_numpy()
+    ecols = [c for c in cols if c not in DROP and not c.startswith("effect_")]+EXTRA
+    xe = hist[mine].copy()
+    if len(xe):
+        final = explain_part(db, run_id, xe, ecols, end, "explain", HISTORY_DAYS, 0)
+        adv.save(db, run_id, adv.scenarios(final, xe, ecols))
+        events(db, src, run_id, xe, today, cfg)
+    # Партии: «День партии» и «Дней с первой продажи» остаются, «Скидка вчера», кривая и прошлые эффекты — нет.
+    xb = hist[~mine].copy()
+    if len(xb) >= 30:
+        nb = neighbors(src, today)
+        keys = pd.DataFrame(dict(shop=xb.shop.astype(str), sku=xb.sku.astype(str), day=xb.day), index=xb.index)
+        got = keys.merge(nb, how="left", on=["shop", "sku", "day"])
+        for c in NEIGHBORS:
+            xb[c] = pd.to_numeric(got[c], errors="coerce").to_numpy()
+        explain_part(db, run_id, xb, ecols+NEIGHBORS, end, "explain_batch", BATCH_HISTORY_DAYS, 1)
     for table in ("ml_explain_points", "ml_explain_sku", "ml_events", "ml_advice"):
         prune(db, run_id, table)
 
@@ -395,12 +473,40 @@ def load(db, run, shop):
     return base, x, sh
 
 
-def analyze(db, run, shop, picked, window=3):
-    """Объяснение по выбранным товарам на одной карточке: важность по каждому и вместе, дни, неделя, события."""
-    db.executescript(SCHEMA)
-    known = {r[0]: r[1] for r in db.execute("SELECT sku,days FROM ml_explain_sku WHERE run_id=? AND shop=?", (run, shop))}
+def batch_curve(base, x, m, sh=None):
+    """Общая кривая «День партии» по выбранным партиям: средняя по штукам скидка и оценка модели по дню партии
+    без дней распродаж; дни распродаж — отдельными точками, чтобы не растворялись в дне партии."""
+    if "age" not in x or not m.any():
+        return dict(rows=[], sales=[])
+    age = x.age[m]
+    sale = (x["sale"][m] > 0) if "sale" in x else pd.Series(False, index=age.index)
+    d = pd.DataFrame(dict(age=age, day=base.day[m], grp=base.grp[m], u=base.units[m], t=base.target[m]*base.units[m],
+                          p=base.pred[m]*base.units[m], sale=sale)).dropna(subset=["age"])
+    # Вклад «Дня партии» по модели, от средней скидки выбранного: чистая кривая без цены и фона.
+    d["e"] = (sh.age[m] if sh is not None and "age" in sh else 0.)*d.u
+    plain = d[~d.sale].groupby("age")[["u", "t", "p", "e"]].sum()
+    level = float(plain.t.sum()/plain.u.sum()) if len(plain) and plain.u.sum() else 0.
+    rows = [dict(age=int(a), units=float(r.u), target=float(r.t/r.u), pred=float(r.p/r.u), effect=level+float(r.e/r.u),
+                 batches=0) for a, r in plain.iterrows() if r.u > 0]
+    count = d[~d.sale].groupby("age").grp.nunique()
+    for r in rows:
+        r["batches"] = int(count.get(r["age"], 0))
+    hot = d[d.sale].groupby(["day", "age"])[["u", "t"]].sum().reset_index()
+    sales = [dict(day=r.day, age=int(r.age), units=float(r.u), target=float(r.t/r.u)) for r in hot.itertuples() if r.u > 0]
+    return dict(rows=rows, sales=sales)
+
+
+def analyze(db, run, shop, picked, window=3, batches=False):
+    """Объяснение по выбранным товарам: важность по каждому и вместе, дни, неделя, события.
+    Товары партиями — только при включённом переключателе."""
+    schema(db)
+    rows = db.execute("SELECT sku,days,coalesce(batch,0) FROM ml_explain_sku WHERE run_id=? AND shop=?", (run, shop)).fetchall()
+    known = {r[0]: r[1] for r in rows}
+    is_batch = {r[0]: bool(r[2]) for r in rows}
     base, x, sh = load(db, run, shop)
-    mine = sorted(known) if picked is None else [k for k in picked if k in known]
+    pool = sorted(known) if picked is None else [k for k in picked if k in known]
+    mine = [k for k in pool if batches or not is_batch[k]]
+    hidden = [k for k in pool if k not in mine]
     skipped = [] if picked is None else [k for k in picked if k not in known]
     cases = [dict(r) for r in db.execute("""SELECT sku,grp,day,type,detail,before,after,bg_before,bg_after,effect,status
         FROM ml_events WHERE run_id=? AND shop=? AND window=? ORDER BY day,sku""", (run, shop, int(window)))]
@@ -422,12 +528,16 @@ def analyze(db, run, shop, picked, window=3):
         own = [c for c in cases if c["sku"] == k]
         types = summary(own)
         enough = max([t["cases"] for t in types], default=0) >= MIN_EVENTS
-        products.append(dict(sku=k, days=known[k], preliminary=int(known[k] < MIN_DAYS or not enough),
+        weak = known[k] < MIN_BATCH_DAYS if is_batch[k] else known[k] < MIN_DAYS or not enough
+        products.append(dict(sku=k, days=known[k], preliminary=int(weak), batch=int(is_batch[k]),
+                             curve=batch_curve(base, x, m, sh) if is_batch[k] else None,
                              items=block(m), level=level(m), events=types,
                              series=[dict(day=d, target=t, background=None if pd.isna(b) else b, pred=p, units=u,
                                           sale=int(v > 0) if pd.notna(v) else 0)
                                      for d, t, b, p, u, v in zip(base.day[m], base.target[m], base.background[m],
                                                                 base.pred[m], base.units[m], sale[m])]))
     every = base.sku.isin(mine).to_numpy()
-    return dict(products=products, items=block(every), level=level(every), skipped=skipped, events=summary(cases), cases=cases,
-                window=int(window), min_days=MIN_DAYS, min_events=MIN_EVENTS)
+    lots = base.sku.isin([k for k in mine if is_batch[k]]).to_numpy()
+    return dict(products=products, items=block(every), level=level(every), skipped=skipped, hidden=hidden,
+                batches=int(bool(batches)), curve=batch_curve(base, x, lots, sh), events=summary(cases), cases=cases,
+                window=int(window), min_days=MIN_DAYS, min_batch_days=MIN_BATCH_DAYS, min_events=MIN_EVENTS)

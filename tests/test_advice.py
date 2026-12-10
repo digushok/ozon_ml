@@ -47,6 +47,8 @@ class AdviceTest(unittest.TestCase):
         self.assertEqual(advice.kind("shop_review_avg"), "shop")
         self.assertEqual(advice.kind("idx_ozon_value_eod"), "price")
         self.assertEqual(advice.kind("ozon_actions"), "actions")
+        self.assertEqual(advice.kind("age"), "batch")
+        self.assertEqual(advice.split([dict(feature="age")]), ([], []))
         for c in ("background", "sale", "weekday", "since_first", "comp_ozon_change"):
             self.assertEqual(advice.kind(c), "background", c)
         levers, rest = advice.split([dict(feature="shop_review_avg"), dict(feature="background")])

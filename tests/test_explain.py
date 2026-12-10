@@ -76,7 +76,8 @@ class ExplainTest(unittest.TestCase):
         # Карты и флешки идут партиями: в объяснение не входят и видны как пропущенные.
         with app.local() as db:
             r = explain.analyze(db, 1, "Северный", ["101", "201"])
-        self.assertEqual(([p["sku"] for p in r["products"]], r["skipped"]), (["201"], ["101"]))
+        self.assertEqual(([p["sku"] for p in r["products"]], r["skipped"]), (["201"], []))
+        self.assertEqual(r["hidden"], ["101"])
         days = r["products"][0]["series"]
         self.assertTrue(any(d["sale"] for d in days))
         self.assertTrue(all(d["background"] is not None for d in days))
@@ -211,3 +212,104 @@ class ExplainTest(unittest.TestCase):
             db.execute("INSERT INTO settings VALUES(1,?)", (json.dumps({"path": "/x/ozon.db"}),))
             self.assertEqual(app.config(db)["target"], "level")
             db.execute("DELETE FROM settings")
+
+
+class BatchExplainTest(unittest.TestCase):
+    """0.9.1: товары партиями в «Объяснении» — отдельная модель, по умолчанию выключено."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.patch = patch.object(app, "DATA", Path(cls.tmp.name))
+        cls.patch.start()
+        app.init()
+        with app.local() as db, closing(sqlite3.connect(":memory:")) as src:
+            db.execute("""INSERT INTO ml_runs(id,started,path,source,status,version)
+                VALUES(1,?,?,'manual','running',?)""", (TODAY.isoformat(), app.DEFAULT["path"], app.VERSION))
+            demo.generate(src, TODAY)
+            app.process(db, src, 1, TODAY, dict(days=90, gain=10))
+            cls.nb = explain.neighbors(src, TODAY)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.patch.stop()
+        cls.tmp.cleanup()
+
+    def test_batch_and_card_together(self):
+        with app.local() as db:
+            pick = details.picked(db, 1, "Северный", ["Флешки 1"], ["201"])
+            r = explain.analyze(db, 1, "Северный", pick, 3, True)
+        by = {p["sku"]: p for p in r["products"]}
+        self.assertEqual(set(by), {"101", "102", "201"})
+        self.assertEqual((by["101"]["batch"], by["201"]["batch"]), (1, 0))
+        for k in ("101", "102"):
+            top = [i["feature"] for i in by[k]["items"][:3]]
+            self.assertIn("age", top, k)
+            for c in ("lag", "curve", "curve_jump", "lag_gap", "recent"):
+                self.assertNotIn(c, {i["feature"] for i in by[k]["items"]})
+            self.assertIn("background", {i["feature"] for i in by[k]["items"]})
+            # Младший объём сравнивается со старшим, старший — с младшим.
+            gap, none = ("vol_up_gap", "vol_down_gap") if k == "101" else ("vol_down_gap", "vol_up_gap")
+            xs = db_x(k)
+            self.assertTrue(any(v.get(gap) is not None for v in xs))
+            self.assertTrue(all(v.get(none) is None for v in xs))
+        self.assertIsNone(by["201"]["curve"])
+        self.assertEqual(r["hidden"], [])
+
+    def test_only_batches_switched_off(self):
+        with app.local() as db:
+            pick = details.picked(db, 1, "Северный", ["Флешки 1"], [])
+            r = explain.analyze(db, 1, "Северный", pick, 3)
+            text = details.report(db, 1, "Северный", ["Флешки 1"], [], [], {}, title="t")
+        self.assertEqual(r["products"], [])
+        self.assertEqual(sorted(r["hidden"]), ["101", "102"])
+        self.assertEqual(r["skipped"], [])
+        self.assertIn("включите «Товары партиями»", text)
+        js = Path(app.ROOT/"static/app.js").read_text()
+        self.assertIn("Включите «Товары партиями»", js)
+
+    def test_one_curve_for_several_batches(self):
+        with app.local() as db:
+            pick = details.picked(db, 1, "Северный", ["Флешки 1", "Флешки 2"], [])
+            r = explain.analyze(db, 1, "Северный", pick, 3, True)
+            text = details.report(db, 1, "Северный", ["Флешки 1", "Флешки 2"], [], [], {}, title="t",
+                                  batches=True)
+        rows, sales = r["curve"]["rows"], r["curve"]["sales"]
+        ages = [c["age"] for c in rows]
+        self.assertEqual(ages, sorted(set(ages)))
+        self.assertEqual(rows[0]["age"], 0)
+        self.assertEqual(rows[0]["batches"], 2)
+        # Демо: скидка в начале акции выше, к концу спадает — видно и по чистому вкладу дня партии.
+        self.assertGreater(sum(c["target"] for c in rows[2:9])/7, sum(c["target"] for c in rows[-7:])/7)
+        self.assertGreater(sum(c["effect"] for c in rows[2:9])/7-sum(c["effect"] for c in rows[-30:])/30, 3)
+        days = {s["day"] for s in sales}
+        self.assertIn("2026-11-11", days)
+        self.assertIn("2026-11-27", days)
+        self.assertTrue(all(c["units"] > 0 for c in rows))
+        self.assertIn("Объяснение: день партии;", text)
+        self.assertIn("2026-11-11", text)
+
+    def test_neighbors(self):
+        self.assertEqual(explain.volume("Карта памяти microSD 128GB"), 128)
+        self.assertEqual(explain.volume("Флешка 1 ТБ"), 1024)
+        self.assertIsNone(explain.volume("Видеорегистратор"))
+        with closing(sqlite3.connect(":memory:")) as src:
+            src.executescript("""CREATE TABLE sku_groups(shop,sku,group_key);
+                CREATE TABLE dim_product(shop,sku,name,offer_id);
+                CREATE TABLE mart_daily_sku(shop,sku,date_msk,seller_price_eod,name,offer_id);
+                INSERT INTO sku_groups VALUES('A',1,'10микро'),('A',2,'10микро'),('A',3,'10микро'),('B',1,'10микро');
+                INSERT INTO dim_product VALUES('A',1,'Карта 32 ГБ',NULL),('A',2,'Карта 64 ГБ',NULL),('A',3,NULL,'SD-128GB'),
+                                              ('B',1,'Карта 64 ГБ',NULL);
+                INSERT INTO mart_daily_sku VALUES('A',1,'2026-01-01',500,NULL,NULL),('A',2,'2026-01-01',800,NULL,NULL),
+                                                 ('A',3,'2026-01-01',1500,NULL,NULL),('B',1,'2026-01-01',100,NULL,NULL);""")
+            nb = explain.neighbors(src, datetime.date(2026, 1, 5)).set_index(["shop", "sku"])
+        self.assertEqual(str(nb.loc[("A", "2")].day.date()), "2026-01-02")
+        self.assertEqual((nb.loc[("A", "2")].vol_down_gap, nb.loc[("A", "2")].vol_up_gap), (300, 700))
+        self.assertTrue(pd.isna(nb.loc[("A", "1")].vol_down_gap))
+        # Группа определяется внутри магазина: B не сравнивается с A.
+        self.assertTrue(pd.isna(nb.loc[("B", "1")].vol_down_gap) and pd.isna(nb.loc[("B", "1")].vol_up_gap))
+
+
+def db_x(sku):
+    with app.local() as db:
+        return [json.loads(r[0]) for r in db.execute("SELECT x FROM ml_explain_points WHERE run_id=1 AND sku=?", (sku,))]
