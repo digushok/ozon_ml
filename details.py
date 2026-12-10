@@ -156,7 +156,8 @@ def names(db,run,src):
 
 
 def load_points(db,run,shop):
-    key = (run,shop)
+    # Номер расчёта уникален только внутри своей базы: ключ кэша включает файл базы.
+    key = (db.execute("PRAGMA database_list").fetchone()[2],run,shop)
     with CACHE_LOCK:
         if key in CACHE:
             return CACHE[key]
@@ -328,8 +329,48 @@ def report(db,run,shop,groups,skus,features,labels,separate=True,together=True,d
     for k,g,day,value in rows:
         if (not groups and not skus) or g in groups or k in skus:
             w.writerow(["Прогноз",place,"Товар",group_title(g),sku_title(k),"","","",day,"","",number(value)])
+    advised(w,db,run,shop,pick,place,sku_title,labels)
     explained(w,ex.analyze(db,run,shop,pick,window),place,sku_title,labels)
     return "\ufeff"+out.getvalue()
+
+
+CONFIDENCE = {"high":"высокая","medium":"средняя","low":"низкая"}
+PLACES = {"product":"было у товара","model":"было у других товаров","none":"вне опыта модели"}
+
+
+def advised(w,db,run,shop,pick,place,sku_title,labels):
+    """Раздел «Что сделать»: советы, «что если» по цене и другим рычагам, уроки партий."""
+    import advice
+    db.executescript(ex.SCHEMA)
+    cases = [dict(r) for r in db.execute("SELECT sku,type,effect,status FROM ml_events WHERE run_id=? AND shop=? AND window=3",
+                                         (run,shop))]
+    r = advice.advise(db,run,shop,pick,ex.summary,ex.event_name,cases)
+    w.writerow([])
+    w.writerow(["Что сделать: оценка связи по модели объяснения при неизменном фоне Озона, не прогноз и не причина"])
+    w.writerow(["Раздел","Магазин","Товар","Действие","Рычаг","Скидка, %","Изменение, п. п.","Цена продавца, ₽",
+                "Цена покупателя, ₽","Где значение","Уверенность","Почему"])
+    for p in r["products"]:
+        title = sku_title(p["sku"])
+        w.writerow(["Что сделать: сейчас",place,title,"Без изменений · "+p["day"],"",number(p["pred"]),"",number(p["price"]),
+                    number(p["buyer"]),"","","Фон Озона "+number(p["background"])+" %"])
+        for c in p["recs"]:
+            w.writerow(["Что сделать: совет",place,title,c["title"],r["lever_names"][c["lever"]],number(c["disc"]),
+                        number(c["delta"]),"",number(c.get("buyer")),PLACES[c["place"]],CONFIDENCE[c["confidence"]],c["why"]])
+        for s in p["steps"]:
+            w.writerow(["Что если: цена",place,title,"Цена × "+number(s["m"]),r["lever_names"]["price"],number(s["disc"]),
+                        number(s["delta"]),number(s["price"]),number(s["buyer"]),PLACES[s["place"]],"",""])
+        for s in p["levers"]:
+            what = "; ".join(labels.get(c,c)+": "+number(a)+" → "+number(b) for c,(a,b) in s["changes"].items())
+            w.writerow(["Что если: рычаг",place,title,s["title"],r["lever_names"][s["lever"]],number(s["disc"]),
+                        number(s["delta"]),"","",PLACES[s["place"]],"",what])
+        if p["quiet"]:
+            w.writerow(["Что сделать: почти не влияет",place,title,", ".join(p["quiet"])])
+    for b in r["batches"]:
+        if not b["enough"]:
+            w.writerow(["Партии",place,b["category"],"Партий "+str(b["batches"])+", нужно не меньше "+str(r["min_batches"])])
+            continue
+        for t in b["tips"]:
+            w.writerow(["Партии",place,b["category"],t,"","лучшие "+number(b["best_disc"])+" / худшие "+number(b["worst_disc"])])
 
 
 def explained(w,r,place,sku_title,labels):

@@ -24,7 +24,7 @@ class HttpTest(unittest.TestCase):
                     with urlopen(req,timeout=15) as response:
                         return response.read()
                 try:
-                    for path in ["/","/app.js","/style.css","/api/ping","/sw.js","/favicon.ico","/?mode=explain",
+                    for path in ["/","/app.js","/style.css","/api/ping","/sw.js","/favicon.ico","/?mode=explain","/?mode=advice",
                                  "/icons/icon-192.png","/icons/icon-512.png","/icons/maskable-512.png","/apple-touch-icon.png"]:
                         self.assertTrue(call(path),path)
                     manifest = json.loads(call("/manifest.webmanifest"))
@@ -42,8 +42,17 @@ class HttpTest(unittest.TestCase):
                         self.assertIn(tag,page)
                     call("/api/config",dict(app.DEFAULT,path=str(Path(tmp)/"ozon.db")))
                     call("/api/start",{"demo":True})
-                    self.assertTrue(app.LOCK.acquire(timeout=90))
-                    app.LOCK.release()
+                    seen = []
+                    while app.LOCK.locked():
+                        p = json.loads(call("/api/demo"))["progress"]
+                        if p:
+                            seen.append(p)
+                    self.assertTrue(seen)
+                    self.assertTrue(all(0<=p["pct"]<=p["upto"]<=100 and p["stage"] for p in seen))
+                    self.assertEqual([p["pct"] for p in seen],sorted(p["pct"] for p in seen))
+                    self.assertIsNone(seen[0]["expected"])
+                    self.assertIsNone(json.loads(call("/api/demo"))["progress"])
+                    self.assertFalse(list(Path(tmp).glob("progress-*")))
                     demo = json.loads(call("/api/demo"))
                     self.assertEqual(demo["runs"][0]["status"],"ok",demo["runs"])
                     self.assertGreater(demo["last"]["peak_mib"],0)
@@ -67,5 +76,9 @@ class HttpTest(unittest.TestCase):
                     for kind in ("Группа","Товар","Все выбранные"):
                         self.assertTrue(any(l.startswith("Важность;"+shop+";"+kind+";") for l in lines),kind)
                     self.assertTrue(any(l.startswith("Прогноз;") for l in lines))
+                    advice = json.loads(call("/api/advice",{"demo":True,"shop":shop}))
+                    self.assertTrue(advice["products"])
+                    self.assertTrue(all("recs" in p and "steps" in p for p in advice["products"]))
+                    self.assertTrue(any(l.startswith("Что если: цена;") for l in lines))
                 finally:
                     server.shutdown()

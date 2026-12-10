@@ -6,6 +6,7 @@ import json
 import numpy as np
 import pandas as pd
 
+import advice as adv
 from features import CATS, DEFAULT_SALES, KEY, sale_days
 from model import Model, contributions, importance, mean, rolling, save_weeks, week_rows
 
@@ -193,8 +194,9 @@ def run(db, src, run_id, x, cols, today, cfg):
          for s, k, g, d, u, t, b, p, v, c in zip(part.shop, part.sku, part.group_key, part.day, part.units,
                                                 part.target, part.background, part.pred,
                                                 vals.to_dict("records"), sh.round(5).to_dict("records"))])
+    adv.save(db, run_id, adv.scenarios(final, xe, ecols))
     events(db, src, run_id, hist[mine.to_numpy()], today, cfg)
-    for table in ("ml_explain_points", "ml_explain_sku", "ml_events"):
+    for table in ("ml_explain_points", "ml_explain_sku", "ml_events", "ml_advice"):
         prune(db, run_id, table)
 
 
@@ -409,7 +411,7 @@ def analyze(db, run, shop, picked, window=3):
     def block(m):
         # SKU, магазин, группа и категория — уровень товара, а не причина: показываем отдельно.
         part = x[m].assign(units=base.units[m])
-        return importance(part, sh[m], causes) if m.any() else []
+        return [dict(i, lever=adv.kind(i["feature"])) for i in importance(part, sh[m], causes)] if m.any() else []
     def level(m):
         ids = [c for c in sh.columns if c in IDS]
         return float(np.average(sh.loc[m, ids].sum(axis=1).abs(), weights=base.units[m])) if m.any() and ids else 0.

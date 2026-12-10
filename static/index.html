@@ -10,6 +10,9 @@
 <nav><button id="install" class="primary" hidden>Установить</button><button class="on" data-tab="home">Скидка</button><button data-tab="log">Журнал</button><button data-tab="settings">Настройки</button></nav></div></header>
 <main class="wrap"><div class="row"><div><h1>Скидка Озона</h1><small id="status"></small></div>
 <div class="row"><button id="demo">Демо</button><button id="run" class="primary">Обучить сейчас</button></div></div>
+<div id="progress" class="progress" hidden role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-label="Ход расчёта">
+<div class="row"><b id="pStage">Запуск расчёта</b><span id="pPct">0%</span></div>
+<div class="bar"><div id="pBar"></div></div><small id="pTime"></small></div>
 <p role="alert" id="error"></p>
 <section id="home"><div id="result"></div></section>
 <section id="log" hidden><article><h2>Последние запуски</h2><div id="runs"></div></article></section>
