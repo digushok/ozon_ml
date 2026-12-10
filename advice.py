@@ -159,6 +159,7 @@ def scenarios(model, xe, cols):
                            if c in r and pd.notna(r[c].iloc[0])} or {"price": r.price.iloc[0]}
                 steps.append(dict(m=m, price=float(price*m), disc=d, delta=d-p0,
                                   buyer=float(price*m*(1-d/100)), place=where(changed, hist, xe)))
+        cover = {c: int(hist[c].notna().sum()) for c in ("price", "idx_ozon_value_eod") if c in hist}
         levers = []
         for lever, key, title, new in lever_rows(row, hist, xe, cols):
             r = row.copy()
@@ -166,6 +167,7 @@ def scenarios(model, xe, cols):
                 r[c] = v
             d = float(model.predict(r)[0])
             levers.append(dict(lever=lever, key=key, title=title, disc=d, delta=d-p0, place=where(new, hist, xe),
+                               days=min(int(hist[c].notna().sum()) for c in new),
                                changes={c: [None if pd.isna(row[c].iloc[0]) else float(row[c].iloc[0]), float(v)]
                                         for c, v in new.items()}))
         last = hist.iloc[-1]
@@ -173,7 +175,8 @@ def scenarios(model, xe, cols):
             day=str(last.day.date()), actual=float(last.target), pred=p0,
             background=None if pd.isna(last.background) else float(last.background),
             price=None if pd.isna(price) else float(price),
-            buyer=None if pd.isna(price) else float(price*(1-p0/100)), steps=steps, levers=levers)))
+            buyer=None if pd.isna(price) else float(price*(1-p0/100)), steps=steps, levers=levers,
+            history=int(len(hist)), cover=cover if "price" in cols and pd.notna(price) else {})))
     return out
 
 
@@ -251,8 +254,8 @@ def event_for(lever, key, m=None):
 
 
 def check(delta, place, kind_, sign, own, pooled, names):
-    """Уверенность: высокая — знак совпадает с ≥5 чистыми случаями; средняя — совпадает, случаев меньше;
-    низкая — только модель, расхождение или вне опыта товара."""
+    """Уверенность: высокая — знак совпадает с ≥5 чистыми случаями и случаи согласны между собой (≥70% за);
+    средняя — совпадает, случаев меньше; низкая — только модель, расхождение, разнобой случаев или вне опыта товара."""
     if kind_ is None:
         return "low", "Событий для проверки нет — только оценка модели."
     use, where_ = own.get(kind_), "этого товара"
@@ -263,17 +266,24 @@ def check(delta, place, kind_, sign, own, pooled, names):
         return "low", "Чистых случаев «" + names(kind_) + "» нет — только оценка модели."
     med = use["median"]*sign
     agree = (med > 0) == (delta > 0) and abs(med) > 1e-9
+    up = (delta > 0) == (sign > 0)
+    pro = use.get("pos" if up else "neg", use["cases"])
+    con = use.get("neg" if up else "pos", 0)
     text = "«" + names(kind_) + "» у " + where_ + " было связано с изменением скидки на " + \
            ("+" if use["median"] > 0 else "") + f"{use['median']:.1f}".replace(".", ",") + \
-           " п. п. (медиана, " + str(use["cases"]) + " чист. случ.)"
+           " п. п. (медиана, " + str(use["cases"]) + " чист. случ.: за " + str(pro) + ", против " + str(con) + ")"
     if not agree:
         return "low", text + " — расходится с моделью."
+    if pro < AGREE*use["cases"]:
+        return "low", text + " — случаи противоречат друг другу."
     if place != "product":
         return "low", text + ", но такого значения у товара не было."
     return ("high" if use["cases"] >= 5 else "medium"), text + "."
 
 
 RANK = {"high": 0, "medium": 1, "low": 2}
+AGREE = .7
+MIN_LEVER_DAYS = 28
 KEEP = {"actions": {"action_out": "Не выходить из акций Озона"}, "ads": {"ads_down": "Не сокращать рекламу"}}
 
 
@@ -281,34 +291,72 @@ def pct(m):
     return f"{abs(m-1)*100:g}".replace(".", ",") + "%"
 
 
+def rating_check(db, run):
+    """Ошибка проверки по неделям с рейтингом магазина и без него (None — рейтинг не проверялся)."""
+    try:
+        r = db.execute("SELECT mae,no_rating FROM ml_metrics WHERE run_id=?", (run,)).fetchone()
+    except Exception:
+        return None
+    return None if not r or r[1] is None else dict(mae=float(r[0]), no_rating=float(r[1]))
+
+
+def fmt(v):
+    return f"{v:.2f}".replace(".", ",")
+
+
+def judge(rec, days, history, rating):
+    """Понижает до гипотезы совет без данных: мало дней со значением рычага или рейтинг не подтверждён проверкой."""
+    if days is not None and days < MIN_LEVER_DAYS:
+        rec["confidence"] = "low"
+        rec["why"] = "Мало данных: значение есть " + str(days) + " дн. из " + str(history) + \
+                     ", нужно " + str(MIN_LEVER_DAYS) + ". " + rec["why"]
+    if rec["lever"] == "shop":
+        if rating is None:
+            rec["confidence"] = "low"
+            rec["why"] += " Проверки рейтинга по неделям нет."
+        elif rating["no_rating"] <= rating["mae"]:
+            rec["confidence"] = "low"
+            rec["why"] += " На проверке по неделям без рейтинга ошибка " + fmt(rating["no_rating"]) + \
+                          " п. п., с ним " + fmt(rating["mae"]) + " — связь не подтверждается."
+        else:
+            rec["why"] += " Проверка по неделям: с рейтингом ошибка " + fmt(rating["mae"]) + ", без него " + \
+                          fmt(rating["no_rating"]) + " п. п."
+    return rec
+
+
 def advise(db, run, shop, picked, summary, event_name, cases):
-    """Советы по выбранным товарам на одной карточке и уроки партий магазина."""
+    """Советы по выбранным товарам на одной карточке и уроки партий магазина.
+    Совет — только при уверенности высокой или средней; остальное — гипотезы для проверки."""
     db.executescript(SCHEMA)
     rows = {r[0]: json.loads(r[1]) for r in db.execute("SELECT sku,data FROM ml_advice WHERE run_id=? AND shop=?", (run, shop))}
     mine = sorted(rows) if picked is None else [k for k in picked if k in rows]
     clean = [c for c in cases if c["status"] == "чистое"]
     pooled = {e["type"]: e for e in summary(clean)}
+    rating = rating_check(db, run)
     products = []
     for k in mine:
         a = rows[k]
+        history = a.get("history", 0)
         own = {e["type"]: e for e in summary([c for c in clean if c["sku"] == k])}
         recs, quiet = [], []
         steps = a["steps"]
+        price_days = a.get("cover", {}).get("price")
         if steps:
             best = max(steps, key=lambda s: s["delta"])
             if best["delta"] >= MIN_GAIN and best["place"] != "none":
                 ev, sign = event_for("price", None, best["m"])
                 conf, why = check(best["delta"], best["place"], ev, sign, own, pooled, event_name)
-                recs.append(dict(lever="price", title=("Снизить" if best["m"] < 1 else "Поднять") + " цену на " + pct(best["m"]) +
-                                 " (до " + f"{best['price']:,.0f}".replace(",", " ") + " ₽)", disc=best["disc"],
-                                 delta=best["delta"], buyer=best["buyer"], confidence=conf, why=why, place=best["place"]))
+                recs.append(judge(dict(lever="price", title=("Снизить" if best["m"] < 1 else "Поднять") + " цену на " + pct(best["m"]) +
+                                       " (до " + f"{best['price']:,.0f}".replace(",", " ") + " ₽)", disc=best["disc"],
+                                       delta=best["delta"], buyer=best["buyer"], confidence=conf, why=why, place=best["place"]),
+                                  price_days, history, rating))
             ups = [s for s in steps if s["m"] > 1 and s["delta"] > -MIN_GAIN and s["place"] != "none"]
             if ups:
                 up = max(ups, key=lambda s: s["m"])
-                recs.append(dict(lever="price", title="Цену можно поднять на " + pct(up["m"]) + ": скидка Озона почти не меняется",
-                                 disc=up["disc"], delta=up["delta"], buyer=up["buyer"], confidence="low" if up["place"] != "product" else "medium",
-                                 why="Модель не видит заметного снижения скидки при такой цене. Проверьте на одном товаре.",
-                                 place=up["place"], info=1))
+                recs.append(judge(dict(lever="price", title="Цену можно поднять на " + pct(up["m"]) + ": скидка Озона почти не меняется",
+                                       disc=up["disc"], delta=up["delta"], buyer=up["buyer"], confidence="low",
+                                       why="Модель не видит заметного снижения скидки при такой цене. Проверьте на одном товаре.",
+                                       place=up["place"], info=1), price_days, history, rating))
             if all(abs(s["delta"]) < MIN_GAIN for s in steps):
                 quiet.append("price")
         by = {}
@@ -319,8 +367,8 @@ def advise(db, run, shop, picked, summary, event_name, cases):
             if best["delta"] >= MIN_GAIN and best["place"] != "none":
                 ev, sign = event_for(lever, best["key"])
                 conf, why = check(best["delta"], best["place"], ev, sign, own, pooled, event_name)
-                recs.append(dict(lever=lever, title=best["title"], disc=best["disc"], delta=best["delta"],
-                                 confidence=conf, why=why, place=best["place"]))
+                recs.append(judge(dict(lever=lever, title=best["title"], disc=best["disc"], delta=best["delta"],
+                                       confidence=conf, why=why, place=best["place"]), best.get("days"), history, rating))
             elif all(abs(s["delta"]) < MIN_GAIN for s in items):
                 quiet.append(lever)
             # Если сокращение рычага заметно снижает скидку — совет «не трогать».
@@ -328,13 +376,17 @@ def advise(db, run, shop, picked, summary, event_name, cases):
             if lever in KEEP and worst["key"] in KEEP[lever] and worst["delta"] <= -MIN_GAIN and worst["place"] != "none":
                 ev, sign = event_for(lever, worst["key"])
                 conf, why = check(worst["delta"], worst["place"], ev, sign, own, pooled, event_name)
-                recs.append(dict(lever=lever, title=KEEP[lever][worst["key"]], disc=a["pred"], delta=-worst["delta"],
-                                 confidence=conf, why=why, place=worst["place"], keep=1))
+                recs.append(judge(dict(lever=lever, title=KEEP[lever][worst["key"]], disc=a["pred"], delta=-worst["delta"],
+                                       confidence=conf, why=why, place=worst["place"], keep=1), worst.get("days"), history, rating))
         recs.sort(key=lambda r: (r.get("info", 0), RANK[r["confidence"]], -r["delta"]))
+        sure = [r for r in recs if r["confidence"] != "low"]
+        ideas = [r for r in recs if r["confidence"] == "low"]
         products.append(dict(sku=k, day=a["day"], actual=a["actual"], pred=a["pred"], background=a["background"],
-                             price=a["price"], buyer=a["buyer"], steps=steps, levers=a["levers"], recs=recs[:TOP],
+                             price=a["price"], buyer=a["buyer"], steps=steps, levers=a["levers"], recs=sure[:TOP],
+                             ideas=ideas[:TOP], history=history, cover=a.get("cover", {}),
                              quiet=[LEVER_NAMES[q] for q in quiet]))
     brows = [tuple(r) for r in db.execute("""SELECT grp,category,start,ratio,presale_days,disc,units FROM ml_batches
                                               WHERE run_id=? AND shop=?""", (run, shop))]
     return dict(products=products, batches=lessons(brows), lever_names=LEVER_NAMES, min_gain=MIN_GAIN,
-                min_batches=MIN_BATCHES, batch_days=BATCH_DAYS)
+                min_batches=MIN_BATCHES, batch_days=BATCH_DAYS, min_lever_days=MIN_LEVER_DAYS, rating=rating,
+                demand=0)

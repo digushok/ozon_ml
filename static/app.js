@@ -37,7 +37,7 @@ function report(d){
  '<article><h2>Точность · все магазины</h2><small>'+m.test_from+' — '+m.test_to+' · '+m.days+' дн. с продажами · '+m.batches+' партий · '+fmt(m.units)+' шт.</small><div class="cards">'+
  [['Ошибка модели',m.mae],['По дню партии',m.curve],['Как вчера',m.lag]].map(([t,v])=>'<div>'+t+'<br><strong>'+fmt(v)+' п. п.</strong></div>').join('')+'</div>'+
  (d.weeks?.length?'<h3>По неделям</h3><p><small>Каждая неделя проверяется моделью, обученной на всём до её начала. Дни распродаж Озона — отдельной строкой.</small></p>'+weeksTable(d.weeks):'')+
- (m.no_lag!=null?'<p><small>Смещение модели '+signed(m.bias)+' п. п. Без «Скидки вчера» ошибка '+fmt(m.no_lag)+' п. п., без признаков уровня магазина — '+fmt(m.no_shop)+' п. п.</small></p>':'')+
+ (m.no_lag!=null?'<p><small>Смещение модели '+signed(m.bias)+' п. п. Без «Скидки вчера» ошибка '+fmt(m.no_lag)+' п. п., без признаков уровня магазина — '+fmt(m.no_shop)+' п. п.'+(m.no_rating!=null?', без рейтинга магазина — '+fmt(m.no_rating)+' п. п.':'')+'</small></p>':'')+
  (m.mae_level!=null?'<p><small>Цель «скидка дня» — ошибка '+fmt(m.mae_level)+' п. п., цель «изменение за сутки» — '+fmt(m.mae_change)+' п. п. Цель меняется в настройках.</small></p>':'')+
  (d.segments?.length?'<details><summary>Точность по срезам</summary>'+table(['Срез','Штук','Модель','Как вчера','По дню партии','Смещение'],d.segments.map(g=>[esc(g.segment),fmt(g.units),fmt(g.mae),fmt(g.lag),fmt(g.curve),signed(g.bias)]))+'<small>Ошибка в п. п., меньше — лучше. Смещение: плюс — модель завышает скидку.</small></details>':'')+'<small>Меньше — лучше. Данные по дню партии есть для '+fmt(m.curve_coverage)+'% штук, за вчера — для '+fmt(m.lag_coverage)+'%. Для пропусков взята средняя скидка магазина за прошлые 28 дней, затем средняя по обучению.</small></article></div>'+
  '<div id="explainView" hidden></div><div id="adviceView" hidden></div>'+
@@ -351,7 +351,7 @@ const rub=v=>v==null?'—':Math.round(v).toLocaleString('ru')+' ₽'
 function renderAdvice(a){
  const ui=view(),d=data
  const names=Object.fromEntries(d.catalog.filter(i=>i.shop===ui.shop).map(i=>[i.sku,product(i)]))
- const head='<div class="notice soft"><strong>Что сделать, чтобы скидка Озона была больше.</strong><br><small>Оценка по модели объяснения при том же фоне Озона: это связь, а не причина. Уверенность — по тому, совпадает ли оценка с прошлыми случаями «до и после». Меняйте по одному рычагу и смотрите результат.</small></div>'
+ const head='<div class="notice soft"><strong>Что сделать, чтобы скидка Озона была больше.</strong><br><small>Оценка по модели объяснения при том же фоне Озона: это связь, а не причина. Совет — только если данных по рычагу достаточно и прошлые случаи «до и после» с ним согласны; остальное — гипотезы. Спрос в штуках здесь не оценивается: меняя цену, смотрите и на заказы. Меняйте по одному рычагу.</small>'+(a.rating?'<br><small>Рейтинг магазина на проверке по неделям: с ним ошибка '+fmt(a.rating.mae)+', без него '+fmt(a.rating.no_rating)+' п. п. — '+(a.rating.no_rating>a.rating.mae?'связь подтверждается.':'связь не подтверждается.')+'</small>':'')+'</div>'
  const batches=a.batches.length?'<article><h2>Партии: что было связано с большей скидкой</h2><p><small>Скидка первых '+a.batch_days+' дней акции. Лучшая и худшая половины партий одной категории в магазине.</small></p>'+
   a.batches.map(b=>'<h3>'+esc(b.category)+' <small>'+b.batches+' парт.</small></h3>'+(b.enough?'<p><small>Скидка: лучшие '+fmt(b.best_disc)+'%, худшие '+fmt(b.worst_disc)+'%</small></p><ul>'+b.tips.map(t=>'<li>'+esc(t)+'</li>').join('')+'</ul>':'<p><small>Мало партий для сравнения: нужно не меньше '+a.min_batches+'.</small></p>')).join('')+'</article>':''
  if(!a.products.length){
@@ -360,16 +360,19 @@ function renderAdvice(a){
  }
  if(!a.products.some(p=>p.sku===ui.focus))ui.focus=a.products.length===1?a.products[0].sku:''
  const shown=ui.focus?a.products.filter(p=>p.sku===ui.focus):a.products,one=shown.length===1
- const card=p=>{
-  const recs=p.recs.length?p.recs.map(r=>'<div class="rec '+r.confidence+'"><div class="row"><b>'+esc(r.title)+'</b><span class="gain">'+(r.info?signed(r.delta):'+'+fmt(r.delta))+' п. п.</span></div>'+
+ const rec=r=>'<div class="rec '+r.confidence+'"><div class="row"><b>'+esc(r.title)+'</b><span class="gain">'+(r.info?signed(r.delta):'+'+fmt(r.delta))+' п. п.</span></div>'+
    '<small>'+(r.keep?'Иначе скидка ниже на '+fmt(r.delta)+' п. п.':'Скидка '+fmt(r.disc)+'%'+(r.buyer!=null?' · покупатель платит '+rub(r.buyer):''))+'</small> <span class="tag conf">уверенность: '+conf[r.confidence]+'</span>'+(place[r.place]?' <span class="tag">'+place[r.place]+'</span>':'')+
-   '<br><small class="muted">'+esc(r.why)+'</small></div>').join(''):'<p>Заметных рычагов нет: ни одно изменение не двигает скидку больше чем на '+fmt(a.min_gain)+' п. п.</p>'
+   '<br><small class="muted">'+esc(r.why)+'</small></div>'
+ const card=p=>{
+  const recs=p.recs.length?p.recs.map(rec).join(''):'<p>'+(p.ideas.length?'Надёжных советов нет: по каждому рычагу мало данных или прошлые случаи не согласны с моделью. Ниже — гипотезы для проверки.':'Заметных рычагов нет: ни одно изменение не двигает скидку больше чем на '+fmt(a.min_gain)+' п. п.')+'</p>'
+  const ideas=p.ideas.length?'<h3>Гипотезы — проверить на одном товаре</h3><p><small class="muted">Только оценка модели: мало дней с данными (нужно '+a.min_lever_days+'), нет или мало согласных случаев «до и после», значение вне опыта товара или проверка не подтверждает связь.</small></p>'+p.ideas.map(rec).join(''):''
+  const cover=Object.keys(p.cover||{}).length?'<p><small class="muted">История товара — '+p.history+' дн. с продажами: цена известна '+(p.cover.price??0)+' дн., индекс цены — '+(p.cover.idx_ozon_value_eod??0)+' дн.</small></p>':''
   const steps=p.steps.length?table(['Цена продавца','Скидка Озона','Изменение','Покупатель платит',''],[{m:1,price:p.price,disc:p.pred,delta:0,buyer:p.buyer,place:'product'},...p.steps].sort((x,y)=>x.m-y.m).map(s=>[(s.m===1?'<b>сейчас</b> ':signed(Math.round((s.m-1)*100))+'% · ')+rub(s.price),fmt(s.disc)+'%',s.m===1?'—':'<b class="'+(s.delta>0?'ok':'warn')+'">'+signed(s.delta)+'</b>',rub(s.buyer),place[s.place]?'<small class="muted">'+place[s.place]+'</small>':''])):'<p><small>Цены нет — «что если» по цене не считается.</small></p>'
   const other=p.levers.length?table(['Действие','Что меняется','Скидка','Изменение',''],p.levers.map(s=>[esc(s.title),'<small>'+Object.entries(s.changes).map(([c,[x,y]])=>esc(label(c))+': '+pp(x)+' → '+pp(y)).join('<br>')+'</small>',fmt(s.disc)+'%','<b class="'+(s.delta>=a.min_gain?'ok':s.delta<=-a.min_gain?'warn':'muted')+'">'+signed(s.delta)+'</b>',place[s.place]?'<small class="muted">'+place[s.place]+'</small>':''])):''
   return '<article><h2>'+esc(names[p.sku]||p.sku)+'</h2>'+
    '<div class="cards"><div>Скидка сейчас<br><strong>'+fmt(p.pred)+'%</strong><br><small>факт '+esc(p.day.slice(8,10)+'.'+p.day.slice(5,7))+': '+fmt(p.actual)+'%</small></div><div>Фон Озона<br><strong>'+pp(p.background)+'%</strong><br><small>от продавца не зависит</small></div><div>Цена продавца<br><strong>'+rub(p.price)+'</strong><br><small>покупатель '+rub(p.buyer)+'</small></div></div>'+
-   '<h3>Что сделать</h3>'+recs+(p.quiet.length?'<p><small class="muted">Почти не влияет: '+esc(p.quiet.join(', '))+'.</small></p>':'')+
-   (one?'<h3>Что если изменить цену</h3>'+steps+(other?'<h3>Что если — другие рычаги</h3>'+other:''):'<details><summary>Что если: цена и другие рычаги</summary>'+steps+other+'</details>')+'</article>'
+   '<h3>Что сделать</h3>'+recs+ideas+(p.quiet.length?'<p><small class="muted">Почти не влияет: '+esc(p.quiet.join(', '))+'.</small></p>':'')+
+   (one?'<h3>Что если изменить цену</h3>'+cover+steps+(other?'<h3>Что если — другие рычаги</h3>'+other:''):'<details><summary>Что если: цена и другие рычаги</summary>'+steps+other+'</details>')+'</article>'
  }
  $('adviceView').innerHTML='<article>'+head+'<div class="row"><h2>Товары на одной карточке</h2><select id="focus2" aria-label="Товар"><option value="">Все выбранные ('+a.products.length+')</option>'+a.products.map(p=>'<option value="'+esc(p.sku)+'">'+esc(names[p.sku]||p.sku)+'</option>').join('')+'</select></div>'+
   '<p><small>«Что если» — на последнем дне с продажами, всё остальное как было. Значения, которых у товара не было, помечены: модель их не видела и может ошибаться.</small></p></article>'+

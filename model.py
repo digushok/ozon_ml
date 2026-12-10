@@ -156,7 +156,7 @@ def segments(te,pred,fallback):
 def train(db,x,cols,run,today,cfg):
     db.executescript(SCHEMA)
     have = {r[1] for r in db.execute("PRAGMA table_info(ml_metrics)")}
-    for name in ("bias","no_lag","no_shop","mae_level","mae_change"):
+    for name in ("bias","no_lag","no_shop","mae_level","mae_change","no_rating"):
         if name not in have:
             db.execute("ALTER TABLE ml_metrics ADD COLUMN "+name+" REAL")
     end = pd.Timestamp(today)
@@ -190,14 +190,18 @@ def train(db,x,cols,run,today,cfg):
     no_lag = without({"lag","lag_gap"})
     no_shop = without({c for c in cols if c in SHOPWIDE or c.startswith("effect_")})
     other = without(set(),"change" if mode=="level" else "level")
+    # Проверка рейтинга магазина: та же проверка по неделям без него. Если без рейтинга не хуже —
+    # связь рейтинга со скидкой на отложенных неделях не подтверждается.
+    rated = "shop_review_avg" in cols and valid.shop_review_avg.nunique()>1
+    no_rating = without({"shop_review_avg"}) if rated else None
     by_mode = {mode:score,("change" if mode=="level" else "level"):other}
     db.execute("""INSERT INTO ml_metrics(run_id,mae,curve,lag,gain,preliminary,days,batches,history,
-               test_from,test_to,units,curve_coverage,lag_coverage,bias,no_lag,no_shop,mae_level,mae_change)
-               VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+               test_from,test_to,units,curve_coverage,lag_coverage,bias,no_lag,no_shop,mae_level,mae_change,no_rating)
+               VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                (run,score,curve,lag,gain,flag,int(te.day.nunique()),batches,days,
                 str(cutoff.date()),str((end-pd.Timedelta(days=1)).date()),int(w.sum()),
                 mean(te.curve.notna(),w)*100,mean(te.lag.notna(),w)*100,mean(pred-te.target,w),no_lag,no_shop,
-                by_mode["level"],by_mode["change"]))
+                by_mode["level"],by_mode["change"],no_rating))
     db.executemany("INSERT INTO ml_segments VALUES(?,?,?,?,?,?,?,?)",
                    [(run,i,*r) for i,r in enumerate(segments(te,pred,fallback))])
     save_weeks(db,run,"forecast",week_rows(te,pd.Series(pred,index=te.index),end,

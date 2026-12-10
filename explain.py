@@ -257,7 +257,11 @@ def run(db, src, run_id, x, cols, today, cfg):
     schema(db)
     end = pd.Timestamp(today)
     keep = chosen(x, src, cfg)
-    hist = x[x.target.notna() & (x.day < end)]
+    hist = x[x.target.notna() & (x.day < end)].copy()
+    # Объяснение разрешает факты того же дня: старт партии по заказам известен в сам день старта.
+    for c in ("age", "before_action", "presale_days"):
+        if c+"_same_day" in hist:
+            hist[c] = hist[c+"_same_day"]
     mine = pd.Series([(str(s), str(k)) in keep for s, k in zip(hist.shop, hist.sku)], index=hist.index).to_numpy()
     ecols = [c for c in cols if c not in DROP and not c.startswith("effect_")]+EXTRA
     xe = hist[mine].copy()
@@ -456,6 +460,7 @@ def summary(cases):
         vals = [c["effect"] for c in clean if c["type"] == kind]
         total = sum(1 for c in cases if c["type"] == kind)
         out.append(dict(type=kind, name=event_name(kind), cases=len(vals), total=total,
+                        pos=sum(1 for v in vals if v > 0), neg=sum(1 for v in vals if v < 0),
                         median=float(np.median(vals)) if vals else None,
                         low=min(vals) if vals else None, high=max(vals) if vals else None,
                         preliminary=int(len(vals) < MIN_EVENTS)))

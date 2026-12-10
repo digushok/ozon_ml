@@ -79,15 +79,34 @@ class AdviceTest(unittest.TestCase):
             self.assertIn("было связано", top["why"])
 
     def test_shop_rating_is_lever_without_effect(self):
-        # Рейтинг магазина в демо растёт и на скидку не влияет: рычаг есть, совета нет.
+        # Рейтинг магазина в демо колеблется и на скидку не влияет: рычаг есть, совета по нему нет.
         with app.local() as db:
             r = advise(db)
+            m = db.execute("SELECT mae,no_rating FROM ml_metrics WHERE run_id=1").fetchone()
+        self.assertIsNotNone(m[1])
+        self.assertEqual(r["rating"], dict(mae=m[0], no_rating=m[1]))
         for p in r["products"]:
-            shop = [s for s in p["levers"] if s["lever"] == "shop"]
-            self.assertTrue(shop)
-            self.assertTrue(all(abs(s["delta"]) < advice.MIN_GAIN for s in shop))
+            self.assertTrue([s for s in p["levers"] if s["lever"] == "shop"])
             self.assertFalse(any(c["lever"] == "shop" for c in p["recs"]))
-            self.assertIn("Рейтинг магазина", p["quiet"])
+
+    def test_gate(self):
+        rating = dict(mae=2., no_rating=1.9)
+        rec = lambda lever: dict(lever=lever, confidence="high", why="")
+        self.assertEqual(advice.judge(rec("price"), 10, 40, rating)["confidence"], "low")
+        self.assertIn("Мало данных: значение есть 10 дн. из 40", advice.judge(rec("price"), 10, 40, rating)["why"])
+        self.assertEqual(advice.judge(rec("price"), 40, 40, rating)["confidence"], "high")
+        self.assertEqual(advice.judge(rec("shop"), 40, 40, rating)["confidence"], "low")
+        self.assertEqual(advice.judge(rec("shop"), 40, 40, None)["confidence"], "low")
+        self.assertEqual(advice.judge(rec("shop"), 40, 40, dict(mae=2., no_rating=2.3))["confidence"], "high")
+        # Случаи «до и после» в разные стороны (как ДЖ1: −7,4% → +17 п. п., −10,7% → −2 п. п.) — только гипотеза.
+        mixed = {"price_down": dict(cases=6, median=1., pos=3, neg=3)}
+        conf, why = advice.check(2., "product", "price_down", 1, mixed, {}, explain.event_name)
+        self.assertEqual(conf, "low")
+        self.assertIn("противоречат", why)
+        with app.local() as db:
+            for p in advise(db)["products"]:
+                self.assertTrue(all(c["confidence"] != "low" for c in p["recs"]))
+                self.assertTrue(all(c["confidence"] == "low" for c in p["ideas"]))
 
     def test_reprice(self):
         hist = pd.DataFrame(dict(idx_ozon_value_eod=[.9, 1.0, 1.1], color_index_eod=pd.Categorical(["GREEN", "YELLOW", "RED"])))
