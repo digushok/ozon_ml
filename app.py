@@ -308,7 +308,8 @@ def explanation(data):
         last = latest(db,bool(data.get("demo")))
         if not last:
             raise ValueError("Нет готового расчёта")
-        return explain.analyze(db,last["id"],shop,details.picked(db,last["id"],shop,groups,skus),window)
+        return explain.analyze(db,last["id"],shop,details.picked(db,last["id"],shop,groups,skus),window,
+                               bool(data.get("batches")))
 
 
 def advising(data):
@@ -353,7 +354,8 @@ def download(data):
                  (" · демо" if demo else "")+(" · предварительно" if demo or last["warning"] or (flag and flag[0]) else ""))
         text = details.report(db,last["id"],shop,groups,skus,[str(f) for f in features],
                               {str(k):str(v) for k,v in labels.items()},bool(data.get("separate",True)),
-                              bool(data.get("together",True)),demo,title,int(data.get("window") or 3))
+                              bool(data.get("together",True)),demo,title,int(data.get("window") or 3),
+                              bool(data.get("batches")))
     return text.encode("utf-8")
 
 

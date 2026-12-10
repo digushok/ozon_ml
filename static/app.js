@@ -9,7 +9,7 @@ async function api(path,obj){
  return value
 }
 const fmt=x=>Number(x).toLocaleString('ru',{maximumFractionDigits:2})
-const names={shop:'Магазин',sku:'Товар',group_key:'Группа',category:'Категория',color_index_eod:'Цвет индекса',price:'Последняя известная цена, ₽',delta:'Изменение цены, %',ratio:'Цена к первой продаже',age:'День партии',since_first:'Дней с первой продажи',weekday:'День недели (пн = 0)',cancel:'Доля отмен ранее',premium:'Доля Premium ранее',bank:'Доля карт Ozon ранее',lag:'Скидка вчера, %',recent:'Скидка магазина за 28 дней',curve:'Скидка по возрасту партии',idx_ozon_value_eod:'Индекс цены',idx_external_value_eod:'Индекс к другим площадкам',comp_ozon_gap:'Цена к мин. конкуренту на Ozon, %',comp_external_gap:'Цена к мин. конкуренту на других площадках, %',comp_ozon_change:'Мин. цена конкурента на Ozon за сутки, %',comp_external_change:'Мин. цена конкурента на других площадках за сутки, %',ozon_actions:'Акции',stock_available:'Остаток, шт.',stock_clusters:'Кластеры с остатком',ads_expense:'Реклама, ₽',drr_total:'ДРР',position_category:'Позиция',hits_view:'Показы',conv_tocart:'Конверсия',shop_review_avg:'Рейтинг магазина',content_rating:'Контент-рейтинг карточки',product_rating:'Оценка товара',product_reviews:'Отзывов на товар',product_reviews_new:'Новых отзывов за день',local_index:'Локальность',before_action:'До старта акции (1 = да)',presale_days:'Дней продаж до акции',action_days:'Дней подряд в акции',boost:'Буст акции, %',action_share:'Доля продаж по акции ранее',multi:'Доля заказов из нескольких товаров ранее',month_day:'День месяца',curve_jump:'Скачок кривой партии за сутки, п. п.',lag_gap:'Скидка вчера минус кривая вчера, п. п.',old_ratio:'Цена к зачёркнутой',min_ratio:'Цена к минимальной',ads_expense_cpc:'Реклама за клики, ₽',ads_expense_cpo:'Реклама за заказы, ₽',auto_action_enabled_eod:'Автоакции включены',curve_prev:'Кривая партии вчера',background:'Фон Озона: другие товары магазина в тот же день, %',sale:'Распродажа Озона (1 = да)',ozon_actions_eod:'Акции'}
+const names={vol_down_gap:'Разница цены с меньшим объёмом, ₽',vol_up_gap:'Разница цены с большим объёмом, ₽',shop:'Магазин',sku:'Товар',group_key:'Группа',category:'Категория',color_index_eod:'Цвет индекса',price:'Последняя известная цена, ₽',delta:'Изменение цены, %',ratio:'Цена к первой продаже',age:'День партии',since_first:'Дней с первой продажи',weekday:'День недели (пн = 0)',cancel:'Доля отмен ранее',premium:'Доля Premium ранее',bank:'Доля карт Ozon ранее',lag:'Скидка вчера, %',recent:'Скидка магазина за 28 дней',curve:'Скидка по возрасту партии',idx_ozon_value_eod:'Индекс цены',idx_external_value_eod:'Индекс к другим площадкам',comp_ozon_gap:'Цена к мин. конкуренту на Ozon, %',comp_external_gap:'Цена к мин. конкуренту на других площадках, %',comp_ozon_change:'Мин. цена конкурента на Ozon за сутки, %',comp_external_change:'Мин. цена конкурента на других площадках за сутки, %',ozon_actions:'Акции',stock_available:'Остаток, шт.',stock_clusters:'Кластеры с остатком',ads_expense:'Реклама, ₽',drr_total:'ДРР',position_category:'Позиция',hits_view:'Показы',conv_tocart:'Конверсия',shop_review_avg:'Рейтинг магазина',content_rating:'Контент-рейтинг карточки',product_rating:'Оценка товара',product_reviews:'Отзывов на товар',product_reviews_new:'Новых отзывов за день',local_index:'Локальность',before_action:'До старта акции (1 = да)',presale_days:'Дней продаж до акции',action_days:'Дней подряд в акции',boost:'Буст акции, %',action_share:'Доля продаж по акции ранее',multi:'Доля заказов из нескольких товаров ранее',month_day:'День месяца',curve_jump:'Скачок кривой партии за сутки, п. п.',lag_gap:'Скидка вчера минус кривая вчера, п. п.',old_ratio:'Цена к зачёркнутой',min_ratio:'Цена к минимальной',ads_expense_cpc:'Реклама за клики, ₽',ads_expense_cpo:'Реклама за заказы, ₽',auto_action_enabled_eod:'Автоакции включены',curve_prev:'Кривая партии вчера',background:'Фон Озона: другие товары магазина в тот же день, %',sale:'Распродажа Озона (1 = да)',ozon_actions_eod:'Акции'}
 const events={seller_price:'смены цены',buyer_price:'смены цены покупателя',action_in:'входа в акцию',action_out:'выхода из акции',auto_action:'автоакции',price_index:'изменения индекса',cluster_in:'появления в кластере',cluster_out:'ухода из кластера',stock_low:'низкого остатка',ad_campaign:'смены кампании',ad_bid:'смены ставки',card_fail:'сбоя карточки',returns_unchecked:'непроверенных возвратов',cluster_refused:'отказа кластера',clearance:'распродажи',price_reason:'ручной смены цены',other:'ручного события'}
 const label=k=>names[k]||(k.startsWith('effect_')?'Прошлый эффект после ':'Дней после ')+(events[k.split('_').slice(1).join('_')]||k.split('_').slice(1).join('_'))
 const shopName=s=>data?.shops?.[s]||s
@@ -101,7 +101,9 @@ load()
 const signed=v=>(v>0?'+':'')+fmt(v)
 // Выбор групп и товаров хранится в браузере отдельно для демо и своих данных.
 const store=JSON.parse(localStorage.getItem('ozonml-ui')||'{}')
-const view=()=>store[demo?'demo':'real']??={groups:[],skus:[],feature:null,sku:null,report:null,mode:'advice',window:3,focus:'',v09:1}
+const fresh=()=>({groups:[],skus:[],feature:null,sku:null,report:null,mode:'advice',window:3,focus:'',v09:1,batches:false})
+// Недостающие поля сохранённого выбора (из старых версий) берутся по умолчанию.
+const view=()=>{const k=demo?'demo':'real',v=store[k]??=fresh();for(const[f,d]of Object.entries(fresh()))if(!(f in v))v[f]=f==='v09'?0:d;return v}
 const remember=()=>localStorage.setItem('ozonml-ui',JSON.stringify(store))
 let token=0,pending,current=null,drawChange=()=>{}
 function setupSelection(d){
@@ -180,7 +182,7 @@ async function refresh(){
   drawFill(r.fill||[])
   if(ui.mode==='explain'){
    $('explainView').innerHTML='<article><p>Считаю…</p></article>'
-   const x=await api('explain',{demo,shop:ui.shop,groups:ui.groups,skus:ui.skus,window:ui.window})
+   const x=await api('explain',{demo,shop:ui.shop,groups:ui.groups,skus:ui.skus,window:ui.window,batches:!!ui.batches})
    if(mine===token)renderExplain(x)
   }
   if(ui.mode==='advice'){
@@ -263,7 +265,7 @@ async function downloadReport(state){
  const ui=view(),features=chosenFeatures(),note=$(state)
  note.textContent='Готовлю…'
  try{
-  const r=await fetch('/api/report',{method:'POST',headers:{'X-Ozon-ML':'1'},body:JSON.stringify({demo,shop:ui.shop,groups:ui.groups,skus:ui.skus,features,window:ui.window,
+  const r=await fetch('/api/report',{method:'POST',headers:{'X-Ozon-ML':'1'},body:JSON.stringify({demo,shop:ui.shop,groups:ui.groups,skus:ui.skus,features,window:ui.window,batches:!!ui.batches,
    labels:Object.fromEntries(current.items.map(i=>[i.feature,label(i.feature)])),separate:$('separate').checked,together:$('together').checked})})
   if(!r.ok)throw Error((await r.json()).error||'Ошибка запроса')
   const a=document.createElement('a')
@@ -280,10 +282,12 @@ function renderExplain(x){
  const ui=view(),d=data
  const names=Object.fromEntries(d.catalog.filter(i=>i.shop===ui.shop).map(i=>[i.sku,product(i)]))
  const head='<div class="notice soft"><strong>Объяснение: использует данные того же дня, для прогноза не годится.</strong><br><small>Фон Озона — средняя скидка других товаров магазина в тот же день: так распродажи и общие движения не приписываются случайным факторам. «Скидка вчера», кривая партии и прошлые эффекты сюда не входят.</small></div>'
- const skipped=x.skipped.length?'<p><small>Идут партиями и здесь не объясняются: '+x.skipped.map(k=>esc(names[k]||k)).join(', ')+'. </small><button id="addCards">Объяснять их тоже</button> <small id="addState"></small></p>':''
+ const toggle='<label class="toggle"><input type="checkbox" id="batchToggle"'+(x.batches?' checked':'')+'> Товары партиями</label>'
+ const skipped=(x.hidden.length?'<p><small>Идут партиями и сейчас скрыты: '+x.hidden.slice(0,12).map(k=>esc(names[k]||k)).join(', ')+(x.hidden.length>12?' и ещё '+(x.hidden.length-12):'')+'. Включите «Товары партиями», чтобы объяснить их отдельной моделью с «Днём партии». </small><button id="addCards">Объяснять как товары на карточке</button> <small id="addState"></small></p>':'')+
+  (x.skipped.length?'<p><small>Нет в объяснении (мало продаж): '+x.skipped.map(k=>esc(names[k]||k)).join(', ')+'.</small></p>':'')
  if(!x.products.length){
-  $('explainView').innerHTML='<article>'+head+'<h2>Нет товаров на одной карточке</h2><p>'+(ui.groups.length||ui.skus.length?'В выбранном только товары партиями (карты, флешки) — у них скидку объясняет «День партии» в режиме «Прогноз».':'В магазине нет товаров на одной карточке с продажами.')+'</p>'+skipped+'</article>'
-  bindAdd(x);return
+  $('explainView').innerHTML='<article>'+head+'<div class="row"><h2>Нет товаров на одной карточке</h2>'+toggle+'</div><p>'+(ui.groups.length||ui.skus.length?'В выбранном только товары партиями (карты, флешки). Включите «Товары партиями» — для них останутся «День партии», фон Озона и распродажи.':'В магазине нет товаров на одной карточке с продажами.')+'</p>'+skipped+'</article>'
+  bindToggle();bindAdd(x);return
  }
  if(!x.products.some(p=>p.sku===ui.focus))ui.focus=x.products.length===1?x.products[0].sku:''
  const focus=x.products.find(p=>p.sku===ui.focus)
@@ -292,31 +296,53 @@ function renderExplain(x){
  const series=focus?focus.series:combine(x.products)
  const weak=x.products.filter(p=>p.preliminary)
  const used=items.filter(i=>i.magnitude>0)
- $('explainView').innerHTML='<article>'+head+skipped+
+ const lots=focus?(focus.batch?[focus]:[]):x.products.filter(p=>p.batch),onlyLots=lots.length&&lots.length===(focus?1:x.products.length)
+ const curve=focus?focus.curve:x.curve,nLots=Math.max(0,...(curve?.rows||[]).map(r=>r.batches))
+ $('explainView').innerHTML='<article>'+head+'<div class="row">'+toggle+'</div>'+skipped+
+  (onlyLots?'<p class="notice soft"><b>Товары партиями: главный фактор — День партии.</b> <small>Отдельная модель по всей жизни партий: «День партии», «Дней с первой продажи», фон Озона, распродажи и разница цены с соседними объёмами группы. «Скидка вчера», кривая партии и прошлые эффекты не входят.</small></p>':'')+
   '<div class="row"><h2>От чего зависит скидка</h2><select id="focus" aria-label="Товар"><option value="">Все выбранные ('+x.products.length+')</option>'+x.products.map(p=>'<option value="'+esc(p.sku)+'">'+esc(names[p.sku]||p.sku)+'</option>').join('')+'</select></div>'+
-  (weak.length&&(!focus||focus.preliminary)?'<p class="warn"><b>Предварительно</b> — '+(focus?'':weak.map(p=>esc(names[p.sku]||p.sku)).join(', ')+': ')+'меньше '+x.min_days+' дней с продажами или меньше '+x.min_events+' чистых случаев ни по одному типу событий.</p>':'')+
-  '<p><small>'+(focus?focus.days+' дн. с продажами · ':'')+'средний вклад по модулю за последние 120 дней, п. п. Уровень самого товара (SKU, магазин) — '+fmt(level)+' п. п., в список не входит.</small></p>'+
+  (weak.length&&(!focus||focus.preliminary)?'<p class="warn"><b>Предварительно</b> — '+(focus?'':weak.map(p=>esc(names[p.sku]||p.sku)).join(', ')+': ')+'меньше '+x.min_days+' дней с продажами или меньше '+x.min_events+' чистых случаев ни по одному типу событий (у партий — меньше '+x.min_batch_days+' дней).</p>':'')+
+  '<p><small>'+(focus?focus.days+' дн. с продажами · ':'')+'средний вклад по модулю за '+(onlyLots?'всю жизнь партий':lots.length?'последние 120 дней (у партий — всю жизнь)':'последние 120 дней')+', п. п. Уровень самого товара (SKU, магазин) — '+fmt(level)+' п. п., в список не входит.</small></p>'+
   (used.length?leverBars(used):'<p>Модель не нашла связей.</p>')+
-  '</article><article><h2>Скидка по дням</h2><div class="legend"><span class="l1">Скидка товара</span><span class="l2">Фон Озона</span><span class="l3">Оценка модели</span><span class="l4">Распродажа</span></div><div id="plot"></div></article>'+
+  '</article>'+(lots.length&&curve?.rows?.length?'<article><h2>День партии'+(nLots>1?' · общая кривая '+nLots+' парт.':'')+'</h2><div class="legend"><span class="l6">Вклад дня партии</span><span class="l1">Скидка</span><span class="l5">День распродажи</span></div><div id="curve"></div><p><small>Жирная линия — вклад «Дня партии» по модели от средней скидки выбранного: та же партия без влияния цены, фона и распродаж. Тонкая — средняя по штукам скидка выбранных партий по дню от старта акции, без дней распродаж. Дни 11.11, «Чёрной пятницы» и других распродаж из настроек — отдельными точками: их вклад модель относит к распродаже, а не ко дню партии.</small></p></article>':'')+
+  '<article><h2>Скидка по дням</h2><div class="legend"><span class="l1">Скидка товара</span><span class="l2">Фон Озона</span><span class="l3">Оценка модели</span><span class="l4">Распродажа</span></div><div id="plot"></div></article>'+
   '<article><div class="row"><h2>До и после событий</h2><div class="switch small"><button data-w="3">± 3 дня</button><button data-w="7">± 7 дней</button></div></div>'+
   '<p><small>Скидка за '+x.window+' дн. до и после, день события не берётся. Эффект = изменение скидки товара − изменение фона Озона. Если в окне есть другое событие товара или распродажа — случай «смешано» и в итог не идёт.</small></p>'+
   (events.length?table(['Событие','Случаев','Медиана, п. п.','Разброс, п. п.'],events.map(e=>[esc(e.name)+(e.preliminary&&e.cases?' <span class="tag">мало случаев</span>':''),e.cases+' из '+e.total,e.median==null?'—':'<b>'+signed(e.median)+'</b>',e.low==null?'—':signed(e.low)+' … '+signed(e.high)])):'<p>Событий не найдено.</p>')+
   (cases.length?'<details><summary>Все случаи: '+cases.length+'</summary>'+table(['Дата','Товар','Событие','Скидка до → после','Фон до → после','Эффект','Статус'],cases.slice().reverse().map(c=>[esc(c.day),esc(names[c.sku]||c.sku),esc(c.name)+'<br><small>'+esc(c.detail)+'</small>',c.before==null?'—':fmt(c.before)+' → '+fmt(c.after),c.bg_before==null?'—':fmt(c.bg_before)+' → '+fmt(c.bg_after),c.effect==null?'—':signed(c.effect),'<span class="'+(c.status==='чистое'?'ok':'muted')+'">'+esc(c.status)+'</span>']))+'</details>':'')+
-  '</article><article><h2>Проверка объяснения по неделям</h2><p><small>Каждая неделя — моделью, обученной на всём до неё. Опора — фон Озона плюс средняя разница товара с фоном за прошлые 28 дней. Все товары на одной карточке обоих магазинов.</small></p>'+(weeksTable(d.explain_weeks,true)||'<p>Мало истории для проверки.</p>')+'</article>'+
+  '</article><article><h2>Проверка объяснения по неделям</h2><p><small>Каждая неделя — моделью, обученной на всём до неё. Опора — фон Озона плюс средняя разница товара с фоном за прошлые 28 дней. Все товары на одной карточке обоих магазинов.</small></p>'+(weeksTable(d.explain_weeks,true)||'<p>Мало истории для проверки.</p>')+(lots.length&&d.batch_weeks?.length?'<h3>Товары партиями</h3>'+weeksTable(d.batch_weeks,true):'')+'</article>'+
   '<article><h2>Скачать отчёт</h2><p><small>CSV для Excel по выбранному: объяснение по каждому товару и вместе, скидка по дням, «до и после» с окном ± '+x.window+' дн., проверка и заполненность.</small></p><button id="download2" class="primary">Скачать отчёт</button> <small id="dlstate2"></small></article>'
  $('focus').value=ui.focus
  $('focus').onchange=()=>{ui.focus=$('focus').value;remember();renderExplain(x)}
  $('explainView').querySelectorAll('[data-w]').forEach(b=>{b.classList.toggle('on',+b.dataset.w===x.window);b.onclick=()=>{ui.window=+b.dataset.w;remember();refresh()}})
  drawPlot(series)
+ if($('curve'))drawCurve(curve)
  $('download2').onclick=()=>downloadReport('dlstate2')
- bindAdd(x)
+ bindToggle();bindAdd(x)
+}
+function bindToggle(){$('batchToggle').onchange=e=>{view().batches=e.target.checked;view().focus='';remember();refresh()}}
+// Общая кривая «День партии»: линия — дни без распродаж, точки — дни распродаж.
+function drawCurve(c){
+ const rows=c.rows,W=Math.max(320,Math.min(900,$('curve').clientWidth||720)),H=W<500?220:250,L=30,B=22
+ const vals=[...rows.flatMap(r=>[r.target,r.effect]),...c.sales.map(s=>s.target)]
+ const lo=Math.floor(Math.min(...vals)-1),hi=Math.ceil(Math.max(...vals)+1),a1=Math.max(1,...rows.map(r=>r.age),...c.sales.map(s=>s.age))
+ const X=a=>L+(W-L-6)*a/a1,Y=v=>6+(H-B-6)*(hi-v)/(hi-lo)
+ const path=k=>rows.map((r,i)=>(i?'L':'M')+X(r.age).toFixed(1)+' '+Y(r[k]).toFixed(1)).join('')
+ const step=Math.max(1,Math.ceil((hi-lo)/5)),ticks=[];for(let v=Math.ceil(lo/step)*step;v<=hi;v+=step)ticks.push(v)
+ const ages=[];const as=a1>60?14:a1>20?7:1;for(let a=0;a<=a1;a+=as)ages.push(a)
+ $('curve').innerHTML='<svg viewBox="0 0 '+W+' '+H+'" role="img" aria-label="Скидка по дню партии">'+
+  ticks.map(v=>'<line x1="'+L+'" x2="'+W+'" y1="'+Y(v)+'" y2="'+Y(v)+'" stroke="#edf0f6"/><text x="'+(L-5)+'" y="'+(Y(v)+4)+'" text-anchor="end">'+v+'</text>').join('')+
+  ages.map(a=>'<text x="'+X(a)+'" y="'+(H-5)+'" text-anchor="middle">'+a+'</text>').join('')+
+  '<path d="'+path('target')+'" class="p1 thin"/><path d="'+path('effect')+'" class="p6"/>'+
+  c.sales.map(s=>'<circle cx="'+X(s.age).toFixed(1)+'" cy="'+Y(s.target).toFixed(1)+'" r="4.5" class="p5"><title>'+esc(s.day)+' · день партии '+s.age+' · '+fmt(s.target)+'%</title></circle>').join('')+'</svg>'+
+  '<small>Скидка Озона, % · по горизонтали — день партии от старта акции.'+(c.sales.length?' Дни распродаж: '+[...new Set(c.sales.map(s=>s.day.slice(8,10)+'.'+s.day.slice(5,7)))].join(', ')+'.':'')+'</small>'
 }
 const levers={price:'Цена и индекс цены',actions:'Акции Озона',ads:'Реклама',stock:'Остатки и кластеры',card:'Карточка и отзывы',shop:'Рейтинг магазина'}
-const bar=(i,top)=>'<div class="factor"><div class="row"><span>'+esc(label(i.feature))+' <small>'+esc(i.direction)+(levers[i.lever]?' · '+levers[i.lever]:'')+'</small></span><b>'+fmt(i.magnitude)+'</b></div><div class="track"><div style="width:'+100*i.magnitude/top+'%"></div></div></div>'
+const bar=(i,top)=>'<div class="factor"><div class="row"><span>'+esc(label(i.feature))+' <small>'+esc(i.direction)+(levers[i.lever]&&i.lever!=='batch'?' · '+levers[i.lever]:'')+'</small></span><b>'+fmt(i.magnitude)+'</b></div><div class="track"><div style="width:'+100*i.magnitude/top+'%"></div></div></div>'
 // Рычаги — то, что продавец меняет сам; фон — распродажи, день недели, общие движения Озона.
 function leverBars(used){
- const top=used[0].magnitude,mine=used.filter(i=>i.lever&&i.lever!=='background'),rest=used.filter(i=>!i.lever||i.lever==='background')
- return '<h3>Рычаги продавца</h3>'+(mine.slice(0,8).map(i=>bar(i,top)).join('')||'<p><small>Рычаги почти не связаны со скидкой.</small></p>')+
+ const top=used[0].magnitude,mine=used.filter(i=>i.lever&&!['background','batch'].includes(i.lever)),rest=used.filter(i=>!i.lever||i.lever==='background'),life=used.filter(i=>i.lever==='batch')
+ return (life.length?'<h3>Жизнь партии</h3>'+life.map(i=>bar(i,top)).join(''):'')+'<h3>Рычаги продавца</h3>'+(mine.slice(0,8).map(i=>bar(i,top)).join('')||'<p><small>Рычаги почти не связаны со скидкой.</small></p>')+
   '<h3>Фон — от продавца не зависит</h3>'+(rest.slice(0,6).map(i=>bar(i,top)).join('')||'<p><small>—</small></p>')
 }
 const conf={high:'высокая',medium:'средняя',low:'низкая'},place={product:'',model:'такого у товара не было',none:'вне опыта модели'}

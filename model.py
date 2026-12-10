@@ -239,4 +239,5 @@ def results(db,run):
     rows = table("ml_weeks","SELECT * FROM ml_weeks WHERE run_id=? ORDER BY mode,seq")
     return dict(metrics=metrics,items=items,segments=parts,
                 weeks=[r for r in rows if r["mode"]=="forecast"],
-                explain_weeks=[r for r in rows if r["mode"]=="explain"])
+                explain_weeks=[r for r in rows if r["mode"]=="explain"],
+                batch_weeks=[r for r in rows if r["mode"]=="explain_batch"])

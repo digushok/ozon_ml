@@ -15,16 +15,19 @@ CREATE TABLE IF NOT EXISTS ml_batches(run_id INTEGER,shop TEXT,grp TEXT,category
 # Рейтинг магазина — рычаг: продавец поднимает его сервисом, сроками и ответами на отзывы.
 LEVERS = {
     "price": ["price", "delta", "ratio", "old_ratio", "min_ratio", "idx_ozon_value_eod", "idx_external_value_eod",
-              "color_index_eod", "comp_ozon_gap", "comp_external_gap"],
+              "color_index_eod", "comp_ozon_gap", "comp_external_gap", "vol_down_gap", "vol_up_gap"],
     "actions": ["ozon_actions", "action_days", "boost", "auto_action_enabled_eod", "action_share", "before_action",
                 "presale_days"],
     "ads": ["ads_expense_cpc", "ads_expense_cpo", "drr_total", "ads_expense"],
     "stock": ["stock_available", "stock_clusters", "local_index"],
     "card": ["content_rating", "product_rating", "product_reviews", "product_reviews_new"],
     "shop": ["shop_review_avg"],
+    # Не рычаг и не фон: жизнь партии, отдельный раздел объяснения. Советов по нему нет.
+    "batch": ["age"],
 }
 LEVER_NAMES = {"price": "Цена и индекс цены", "actions": "Акции Озона", "ads": "Реклама",
-               "stock": "Остатки и кластеры", "card": "Карточка и отзывы", "shop": "Рейтинг магазина"}
+               "stock": "Остатки и кластеры", "card": "Карточка и отзывы", "shop": "Рейтинг магазина",
+               "batch": "Жизнь партии"}
 KIND = {c: k for k, cols in LEVERS.items() for c in cols}
 PRICE_STEPS = (.9, .95, .97, 1.03, 1.05, 1.1)
 MIN_GAIN = .3
@@ -40,7 +43,7 @@ def kind(feature):
 
 def split(items):
     """Список важности → рычаги и фон, уровень товара (SKU, магазин) уже исключён."""
-    levers = [dict(i, lever=kind(i["feature"])) for i in items if kind(i["feature"]) != "background"]
+    levers = [dict(i, lever=kind(i["feature"])) for i in items if kind(i["feature"]) not in ("background", "batch")]
     rest = [i for i in items if kind(i["feature"]) == "background"]
     return levers, rest
 
