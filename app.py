@@ -328,22 +328,6 @@ def advising(data):
         return advice.advise(db,run,shop,details.picked(db,run,shop,groups,skus),explain.summary,explain.event_name,cases)
 
 
-def advising(data):
-    shop,groups,skus = selection(data)
-    import advice
-    import details
-    import explain
-    with local() as db:
-        last = latest(db,bool(data.get("demo")))
-        if not last:
-            raise ValueError("Нет готового расчёта")
-        run = last["id"]
-        db.executescript(explain.SCHEMA)
-        cases = [dict(r) for r in db.execute("""SELECT sku,type,effect,status FROM ml_events
-                     WHERE run_id=? AND shop=? AND window=3""",(run,shop))]
-        return advice.advise(db,run,shop,details.picked(db,run,shop,groups,skus),explain.summary,explain.event_name,cases)
-
-
 def explore(data):
     shop,groups,skus = selection(data)
     import details
