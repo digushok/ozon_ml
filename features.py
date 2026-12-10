@@ -113,7 +113,11 @@ WITH baskets AS (
 ), lines AS (
  SELECT i.shop, i.sku, i.date_msk day, i.quantity q, i.price p, i.customer_price c,
  h.is_premium premium, h.is_ozon_bank bank,
- coalesce(i.actions,'') NOT IN ('','[]','null') act, coalesce(o.k,1)>1 multi,
+ -- Участие в акции: в списке есть акция, кроме одного «Округления» (оно стоит и без настоящей акции).
+ CASE WHEN json_valid(i.actions) THEN EXISTS(SELECT 1 FROM json_each(i.actions) a
+        WHERE trim(coalesce(a.value,''))<>'' AND a.value NOT LIKE 'Округлен%')
+      ELSE coalesce(i.actions,'') NOT IN ('','[]','null') AND i.actions NOT LIKE 'Округлен%' END act,
+ coalesce(o.k,1)>1 multi,
  (coalesce(i.status,'') LIKE 'cancelled%' OR
   coalesce(h.status,'') LIKE 'cancelled%') cancelled
  FROM hist_posting_item i LEFT JOIN hist_posting h
@@ -121,11 +125,12 @@ WITH baskets AS (
  LEFT JOIN baskets o ON o.shop=i.shop AND o.order_number=i.order_number
  WHERE i.scheme='FBO' AND i.quantity>0 AND i.sku IS NOT NULL AND i.date_msk<?
 ), eligible AS (
- SELECT *, CASE WHEN NOT cancelled AND p>0 AND c IS NOT NULL AND c>=0 THEN q ELSE 0 END w
+ SELECT *, CASE WHEN NOT cancelled AND p>0 AND c IS NOT NULL AND c>0 THEN q ELSE 0 END w
  FROM lines
 )
+-- Скидка дня — как в Статистике (discount._agg): 1 − оплата/цена по суммам в рублях, нулевая оплата не берётся.
 SELECT shop,sku,day,sum(w) units,
- sum(w*100.0*(p-c)/p)/sum(w) target,
+ 100.0*(1-sum(w*c)/sum(w*p)) target,
  1.0*sum(p*q) FILTER(WHERE NOT cancelled AND p>0)/
  sum(q) FILTER(WHERE NOT cancelled AND p>0) price,
  1.0*sum(q*cancelled)/sum(q) cancel,
@@ -162,17 +167,19 @@ def frame(db, today, forecast=False):
         future = x.drop_duplicates(KEY, keep="last")[KEY]
         x = pd.concat([x] + [future.assign(day=pd.Timestamp(today)+pd.Timedelta(days=i))
                              for i in range(2)], ignore_index=True)
-    x = x.merge(read("""SELECT g.shop,g.sku,g.group_key,b.start_date,b.first_sale_date,b.first_price,
+    have_batch = {r[1] for r in db.execute("PRAGMA table_info(discount_batch)")}
+    extra = ",".join(("b."+c if c in have_batch else "NULL "+c) for c in ("start_rule","action_start_date"))
+    x = x.merge(read("""SELECT g.shop,g.sku,g.group_key,b.start_date,b.first_sale_date,b.first_price,"""+extra+""",
                      coalesce(b.category,cast(p.type_id as text)) category,b.category batch_category
                      FROM sku_groups g LEFT JOIN discount_batch b USING(shop,group_key)
                      LEFT JOIN (SELECT shop,sku,max(type_id) type_id FROM dim_product
                                 GROUP BY shop,sku) p USING(shop,sku)"""), how="left", on=KEY)
     x = x.sort_values(DAY).reset_index(drop=True)
     x["first_price"] = pd.to_numeric(x.first_price,errors="coerce")
-    # Старт партии — первый день, когда не меньше половины штук группы продано с акцией Ozon.
-    # Без продаж по акции — старт из Статистики. День 0 известен в сам день старта: в акцию
-    # товар добавляет продавец. Дни до старта не получают возраст, иначе в признак попала бы
-    # будущая дата старта; вместо этого видно, что партия ещё не вышла в акцию.
+    # Старт партии по акции — из Статистики (discount_batch.action_start_date, то же правило по основным SKU),
+    # иначе первый день, когда не меньше половины штук группы продано с акцией Ozon (без одного «Округления»).
+    # Без акции — день 0 из Статистики. Старт по заказам виден только по итогам дня: день известен
+    # со следующего дня. В сам день старта он известен, только если задан вручную (start_rule = manual).
     x["paid_known"] = x.units/x.units_all.where(x.units_all>0)
     x["action_share"] = x.act_units/x.units_all.where(x.units_all>0)
     x["multi"] = x.multi_units/x.units_all.where(x.units_all>0)
@@ -181,16 +188,27 @@ def frame(db, today, forecast=False):
     acted = acted[acted.act_units>=.5*acted.units_all.where(acted.units_all>0)].reset_index()
     starts = acted.groupby(["shop","group_key"]).day.min().rename("action_start").reset_index()
     x = x.merge(starts,how="left",on=["shop","group_key"])
-    action = x.action_start
-    start = action.fillna(pd.to_datetime(x.start_date))
+    action = pd.to_datetime(x.action_start_date).fillna(x.action_start)
+    manual = (x.start_rule.astype("string") == "manual").fillna(False).to_numpy()
+    acted_known = (action < x.day) | (manual & (action <= x.day))
+    # Старт на этот день — по тому, что уже известно: старт по акции, если он уже был, иначе день 0 Статистики.
+    # Что акции так и не будет — знание из будущего, поэтому общий старт партии не подставляется.
+    start = pd.to_datetime(x.start_date).where(manual | ~acted_known, action)
+    known = (start < x.day) | (manual & (start <= x.day))
     sold = x[x.units_all>0].groupby(["shop","group_key"]).day.min().rename("first_order").reset_index()
     x = x.merge(sold,how="left",on=["shop","group_key"])
     first = pd.concat([pd.to_datetime(x.first_sale_date),x.first_order],axis=1).min(axis=1).fillna(start)
-    x["batch_start"] = start
-    x["age"] = (x.day-start).dt.days.where((start<=x.day) & (first<=x.day))
+    # Для кривой по дню партии и разбора партий — итоговый старт (по акции, иначе день 0 Статистики).
+    x["batch_start"] = pd.to_datetime(x.start_date).where(manual, action.fillna(pd.to_datetime(x.start_date)))
+    x["age"] = (x.day-start).dt.days.where(known & (first<=x.day))
+    # Для режима «Объяснение» (факты того же дня разрешены): старт известен в сам день.
+    same = pd.to_datetime(x.start_date).where(manual | ~(action <= x.day), action)
+    x["age_same_day"] = (x.day-same).dt.days.where((same <= x.day) & (first<=x.day))
+    x["before_action_same_day"] = (~(action <= x.day)).astype(float).where(first<=x.day)
+    x["presale_days_same_day"] = (action-first).dt.days.clip(lower=0).where(action <= x.day)
     x["since_first"] = (x.day-first).dt.days.where(first<=x.day)
-    x["before_action"] = (~(action<=x.day)).astype(float).where(first<=x.day)
-    x["presale_days"] = (action-first).dt.days.clip(lower=0).where(action<=x.day)
+    x["before_action"] = (~acted_known).astype(float).where(first<=x.day)
+    x["presale_days"] = (action-first).dt.days.clip(lower=0).where(acted_known)
     x["weekday"] = x.day.dt.dayofweek
     x["month_day"] = x.day.dt.day
     # Сначала сдвиг внутри магазина и SKU, затем заполнение пропусков.

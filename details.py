@@ -354,8 +354,8 @@ def advised(w,db,run,shop,pick,place,sku_title,labels):
         title = sku_title(p["sku"])
         w.writerow(["Что сделать: сейчас",place,title,"Без изменений · "+p["day"],"",number(p["pred"]),"",number(p["price"]),
                     number(p["buyer"]),"","","Фон Озона "+number(p["background"])+" %"])
-        for c in p["recs"]:
-            w.writerow(["Что сделать: совет",place,title,c["title"],r["lever_names"][c["lever"]],number(c["disc"]),
+        for kind,c in [("Что сделать: совет",c) for c in p["recs"]]+[("Что сделать: гипотеза",c) for c in p["ideas"]]:
+            w.writerow([kind,place,title,c["title"],r["lever_names"][c["lever"]],number(c["disc"]),
                         number(c["delta"]),"",number(c.get("buyer")),PLACES[c["place"]],CONFIDENCE[c["confidence"]],c["why"]])
         for s in p["steps"]:
             w.writerow(["Что если: цена",place,title,"Цена × "+number(s["m"]),r["lever_names"]["price"],number(s["disc"]),

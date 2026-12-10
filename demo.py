@@ -313,7 +313,9 @@ CREATE TABLE discount_batch(
   "start_price" REAL,
   "start_rule" TEXT,
   "last_date" TEXT,
-  "collected_at" TEXT);
+  "collected_at" TEXT,
+  "action_start_date" TEXT,
+  "presale_days" INTEGER);
 CREATE TABLE discount_curve(
   "shop" TEXT,
   "level" TEXT,
@@ -419,8 +421,11 @@ def generate(db, today, days=154):
             if shop=="Северный" and sku in (101,105):
                 db.execute("INSERT INTO dim_category VALUES(1,'Электроника',?,?,NULL)",(800+(sku>=105),kind))
             if sku % 2:
-                db.execute("""INSERT INTO discount_batch(shop,group_key,start_date,first_price,category)
-                              VALUES(?,?,?,?,?)""",(shop,group,str(start),1000,group.split()[0]))
+                # Как в Статистике: день 0 — старт по акции (третий день продаж), первая продажа — раньше.
+                act = str(start+timedelta(days=2))
+                db.execute("""INSERT INTO discount_batch(shop,group_key,first_sale_date,start_date,start_rule,
+                              action_start_date,presale_days,first_price,category) VALUES(?,?,?,?,'action',?,2,?,?)""",
+                           (shop,group,str(start),act,act,1000,group.split()[0]))
             previous_price = 1000
             for i in range((today-start).days):
                 day = str(start+timedelta(days=i))
@@ -478,8 +483,8 @@ def curve(i):
 
 
 def trend(day, first):
-    """Рейтинг магазина медленно растёт и на скидку не влияет."""
-    return round(4.3 + .003*(day-first).days, 3)
+    """Рейтинг магазина колеблется и на скидку не влияет."""
+    return round(4.55 + .12*math.sin(day.toordinal()/19), 3)
 
 
 def cards(db, today, first, sales):

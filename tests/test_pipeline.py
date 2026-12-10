@@ -54,7 +54,9 @@ class TestPipeline(unittest.TestCase):
                 db.execute("""INSERT INTO hist_posting_item(shop,scheme,sku,date_msk,status,quantity,price,customer_price)
                               VALUES('X','FBO',1,'2026-09-01',?,?,100,?)""",(status,q,cp))
             r = db.execute(features.ORDERS,(str(self.today),)*2).fetchone()
-            self.assertEqual(r[3:5],(4,15))
+            # Скидка — 1 − оплата/цена по суммам: (3·90 + 1·70)/(4·100) → 15%.
+            self.assertEqual(r[3],4)
+            self.assertAlmostEqual(r[4],15)
 
     def test_batch_curve(self):
         import pandas as pd
@@ -92,12 +94,37 @@ class TestPipeline(unittest.TestCase):
         day = lambda n: rows[rows.day==first+pd.Timedelta(days=n)].iloc[0]
         self.assertTrue(pd.isna(day(0).age))
         self.assertEqual((day(0).before_action,day(1).before_action),(1,1))
-        self.assertEqual((day(2).age,day(2).before_action,day(2).presale_days,day(2).since_first),(0,0,2,2))
+        # Старт по заказам виден только со следующего дня: в сам день 2 возраст ещё неизвестен.
+        self.assertTrue(pd.isna(day(2).age) and pd.isna(day(2).presale_days))
+        self.assertEqual((day(2).before_action,day(2).since_first),(1,2))
+        self.assertEqual((day(3).age,day(3).before_action,day(3).presale_days),(1,0,2))
         self.assertTrue(pd.isna(day(2).action_days))
         self.assertEqual(day(3).action_days,1)
         self.assertEqual(day(4).action_days,2)
         self.assertEqual(day(1).action_share,0)
         self.assertEqual(day(3).action_share,1)
+
+    def test_no_leak_from_forecast_day(self):
+        """Признаки дня D не меняются при замене акций и оплат дня D и позже; «Округление» — не акция."""
+        import pandas as pd
+        with closing(sqlite3.connect(self.path)) as db:
+            x,cols = features.frame(db,self.today)
+            rows = x[(x.shop=="Северный")&(x.group_key=="Флешки 1")].sort_values("day")
+            first = rows.day.min()
+            d = first+pd.Timedelta(days=2)
+            before = x[x.day==d].sort_values(["shop","sku"])
+            day = str(d.date())
+            db.execute("UPDATE hist_posting_item SET actions='[\"Округление\"]' WHERE date_msk=?",(day,))
+            db.execute("UPDATE hist_posting_item SET customer_price=customer_price*.8 WHERE date_msk>=?",(day,))
+            db.execute("UPDATE hist_posting_item SET actions='[]' WHERE date_msk>?",(day,))
+            y,_ = features.frame(db,self.today)
+        after = y[y.day==d].sort_values(["shop","sku"])
+        feats = [c for c in cols if c not in ("target",)]
+        pd.testing.assert_frame_equal(before[feats].reset_index(drop=True),after[feats].reset_index(drop=True))
+        self.assertFalse(before.target.reset_index(drop=True).equals(after.target.reset_index(drop=True)))
+        # «Округление» само по себе не участие: доля продаж по акции на следующий день — 0.
+        nxt = y[(y.day==d+pd.Timedelta(days=1))&(y.group_key=="Флешки 1")]
+        self.assertTrue((nxt.action_share==0).all())
 
     def test_old_mart_without_rating(self):
         with closing(sqlite3.connect(self.path)) as db:
