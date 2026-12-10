@@ -80,7 +80,8 @@ async function load(){
  const key=(demo?'demo':'real')+':'+(d.last?.id??'')+':'+(d.stale?1:0)
  if(key!==rendered){rendered=key;report(d)}
  if(d.runs[0]?.status==='error' && (d.runs[0].source==='demo')===demo)$('error').textContent='Последний расчёт не удался. См. журнал.'
- if(d.busy)timer=setTimeout(load,1800)
+ liveProgress(d)
+ if(d.busy)timer=setTimeout(load,1000)
  }catch(e){$('error').textContent=e.message}
 }
 async function post(path,obj){
@@ -374,3 +375,43 @@ if('serviceWorker' in navigator&&isSecureContext)navigator.serviceWorker.registe
  if(q.get('mode')==='explain'){view().mode='explain';remember()}
  if(q.get('tab'))document.querySelector('nav button[data-tab="'+q.get('tab')+'"]')?.click()
  if(q.size)history.replaceState(null,'','/')}
+
+
+// Живая шкала расчёта. Процесс сообщает этап и проценты; между сообщениями полоса плавно идёт
+// к концу этапа по времени — по длительности прошлого такого же расчёта, а без неё — замедляясь.
+let live=null,shown=0,anim=null,hideAt=0
+const clock=s=>{s=Math.max(0,Math.round(s));return Math.floor(s/60)+':'+String(s%60).padStart(2,'0')}
+function liveProgress(d){
+ const p=d.progress
+ if(d.busy&&p){
+  if(!live||live.run!==p.run)shown=0
+  live={...p,got:performance.now()}
+  hideAt=0
+  $('progress').hidden=false
+  if(!anim)anim=setInterval(drawProgress,200)
+  drawProgress()
+ }else if(live){
+  live={...live,pct:100,upto:100,stage:d.runs[0]?.status==='error'?'Расчёт не удался — см. журнал':'Готово',done:true}
+  hideAt=performance.now()+2500
+  drawProgress()
+ }
+}
+function drawProgress(){
+ if(!live)return
+ const now=performance.now(),elapsed=live.elapsed+(live.done?0:(now-live.got)/1000)
+ let goal=live.pct
+ if(!live.done){
+  const cap=Math.max(live.pct,live.upto-.5)
+  goal=live.expected?Math.min(cap,Math.max(live.pct,100*elapsed/live.expected)):Math.max(live.pct,shown+(cap-shown)*.04)
+ }
+ // Плавно догоняем цель, назад не идём.
+ if(goal>shown)shown=live.done?100:Math.min(100,shown+Math.max((goal-shown)*.3,Math.min(.15,goal-shown)))
+ const left=live.done?0:live.expected?Math.max(live.expected-elapsed,(100-shown)/100*live.expected*.2):shown>8?elapsed*(100-shown)/shown:null
+ $('pBar').style.width=shown.toFixed(1)+'%'
+ $('pBar').classList.toggle('fail',!!live.done&&live.stage.startsWith('Расчёт не удался'))
+ $('pPct').textContent=Math.floor(shown)+'%'
+ $('pStage').textContent=(live.source==='demo'?'Демо · ':'')+live.stage
+ $('progress').setAttribute('aria-valuenow',Math.floor(shown))
+ $('pTime').textContent=live.done?'Расчёт занял '+clock(elapsed):'Прошло '+clock(elapsed)+(left!=null?' · осталось ~'+clock(left)+(live.expected?'':' (оценка по ходу, прошлого расчёта нет)'):' · оцениваю время')
+ if(hideAt&&now>hideAt){clearInterval(anim);anim=null;live=null;shown=0;$('progress').hidden=true}
+}

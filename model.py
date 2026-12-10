@@ -2,6 +2,8 @@
 import numpy as np
 import pandas as pd
 
+import progress
+
 
 
 SCHEMA = """
@@ -43,6 +45,7 @@ class Model:
         self.fill = mean(x.target,x.units) if fill is None else fill
         y = None if mode=="level" else x.target-base(x,self.fill)
         self.booster = fit(x,cols,y)
+        progress.tick()
 
     def predict(self,x):
         raw = self.booster.predict(x[self.cols])

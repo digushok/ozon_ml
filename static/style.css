@@ -48,3 +48,12 @@ th{text-align:left;color:#58647b;font-weight:600;border-bottom:1px solid #dfe4ee
 .help{padding-left:18px;margin:8px 0}.help li{margin:6px 0}#appBox .row{gap:8px}
 @media(display-mode:standalone){header{padding-top:env(safe-area-inset-top)}}
 @media(max-width:620px){#install{flex:1 1 100%;order:-1}}
+.progress{background:white;border-radius:16px;padding:14px 18px;margin:12px 0;box-shadow:0 2px 6px #12204207}
+.progress .row{flex-wrap:nowrap}.progress #pStage{color:#171d2c;font-weight:600}.progress #pPct{font-variant-numeric:tabular-nums;font-weight:600;color:#086c56}
+.bar{height:10px;background:#e8ecf3;border-radius:6px;overflow:hidden;margin:8px 0 6px}
+.bar>div{height:100%;width:0;border-radius:6px;transition:width .25s linear;
+ background:linear-gradient(90deg,#087960,#14a383,#087960);background-size:200% 100%;animation:flow 1.4s linear infinite}
+.bar>div.fail{background:#c2683c;animation:none}
+@keyframes flow{from{background-position:200% 0}to{background-position:0 0}}
+@media(prefers-reduced-motion:reduce){.bar>div{animation:none;transition:none}}
+@media(max-width:620px){.progress{border-radius:12px;padding:12px 13px}}

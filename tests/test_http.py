@@ -42,8 +42,17 @@ class HttpTest(unittest.TestCase):
                         self.assertIn(tag,page)
                     call("/api/config",dict(app.DEFAULT,path=str(Path(tmp)/"ozon.db")))
                     call("/api/start",{"demo":True})
-                    self.assertTrue(app.LOCK.acquire(timeout=90))
-                    app.LOCK.release()
+                    seen = []
+                    while app.LOCK.locked():
+                        p = json.loads(call("/api/demo"))["progress"]
+                        if p:
+                            seen.append(p)
+                    self.assertTrue(seen)
+                    self.assertTrue(all(0<=p["pct"]<=p["upto"]<=100 and p["stage"] for p in seen))
+                    self.assertEqual([p["pct"] for p in seen],sorted(p["pct"] for p in seen))
+                    self.assertIsNone(seen[0]["expected"])
+                    self.assertIsNone(json.loads(call("/api/demo"))["progress"])
+                    self.assertFalse(list(Path(tmp).glob("progress-*")))
                     demo = json.loads(call("/api/demo"))
                     self.assertEqual(demo["runs"][0]["status"],"ok",demo["runs"])
                     self.assertGreater(demo["last"]["peak_mib"],0)

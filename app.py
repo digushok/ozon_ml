@@ -60,8 +60,15 @@ def config(db):
     return {**DEFAULT, **saved}
 
 
+def progress_file(run):
+    return DATA/("progress-"+str(run)+".json")
+
+
 def worker(run):
     import features
+    import progress
+    progress.start(os.getenv("ML_PROGRESS"))
+    progress.step(1,"Подготовка данных",5)
     with local() as db:
         row = db.execute("SELECT * FROM ml_runs WHERE id=?", (run,)).fetchone()
         cfg = config(db)
@@ -72,8 +79,10 @@ def worker(run):
                 demo.generate(src,today)
                 process(db,src,run,today,cfg)
         else:
+            progress.step(1,"Копия базы Статистики",5)
             with features.snapshot(row["path"],Path(os.getenv("ML_WORK_DIR",DATA))) as src:
                 process(db,src,run,today,cfg)
+        progress.step(99,"Запись результатов",100)
 
 
 def process(db,src,run,today,cfg):
@@ -81,8 +90,10 @@ def process(db,src,run,today,cfg):
     from model import train
     import details
     import explain
+    import progress
     cfg = {**DEFAULT,**cfg}
     db.executescript(details.SCHEMA)
+    progress.step(5,"Признаки по заказам и снимкам",12)
     x,cols = frame(src,today,forecast=True)
     is_demo = db.execute("SELECT source FROM ml_runs WHERE id=?",(run,)).fetchone()[0]=="demo"
     busy = [] if is_demo else collecting(src)
@@ -97,15 +108,21 @@ def process(db,src,run,today,cfg):
     # Фон Озона и дни распродаж: только для объяснения и срезов проверки, в прогноз не входят.
     x["background"] = explain.background(x)
     x["sale"] = explain.sale_column(x,cfg)
+    # Проверка по неделям: 4 недели × (модель, без «Скидки вчера», без признаков магазина, другая цель).
+    progress.span(12,66,16,"Проверка прогноза по неделям")
     _,te,sh = train(db,x,cols,run,today,cfg)
+    progress.step(66,"Важность и интервалы",72)
     details.points(db,run,te,sh)
     details.names(db,run,src)
     details.dependence(db,run,te,sh)
     details.explain(db,run,today,te,sh)
     if db.execute("SELECT warning FROM ml_runs WHERE id=?",(run,)).fetchone()[0]:
         db.execute("UPDATE ml_metrics SET preliminary=1 WHERE run_id=?",(run,))
+    progress.span(72,76,1,"Прогноз на сегодня и завтра")
     details.forecast(db,x,cols,run,today,is_demo,cfg.get("target","level"))
+    progress.step(76,"Заполненность признаков",79)
     explain.fill(db,run,x[x.day<pd_day(today)],cols+explain.EXTRA)
+    progress.span(79,93,5,"Объяснение: товары на одной карточке")
     explain.run(db,src,run,x,cols,today,cfg)
     importance = sh.abs().mul(te.units,axis=0).sum()/te.units.sum()
     top = json.dumps(importance.nlargest(10).to_dict(),ensure_ascii=False)
@@ -125,7 +142,7 @@ def execute(run):
         # процесса вместе с ней удаляются временные файлы SQLite.
         with tempfile.TemporaryDirectory(dir=DATA,prefix="ml-work-") as work:
             with subprocess.Popen([sys.executable,str(ROOT/"app.py"),str(run)],
-                                  env=dict(os.environ,ML_WORK_DIR=work),
+                                  env=dict(os.environ,ML_WORK_DIR=work,ML_PROGRESS=str(progress_file(run))),
                                   stderr=subprocess.PIPE,encoding="utf-8",errors="replace") as job:
                 while True:
                     try:
@@ -160,7 +177,24 @@ def execute(run):
                     status=CASE WHEN ? IS NULL THEN status ELSE 'error' END WHERE id=? AND status!='ok'""",
                     (round(time.monotonic()-start,1),error,error,run))
         finally:
+            for f in (progress_file(run),progress_file(run).with_name(progress_file(run).name+".tmp")):
+                f.unlink(missing_ok=True)
             LOCK.release()
+
+
+def live(db,cfg):
+    """Ход идущего расчёта: этап и проценты из файла процесса, прошло секунд, сколько шёл прошлый такой же."""
+    import progress
+    row = db.execute("SELECT id,started,source FROM ml_runs WHERE status='running' ORDER BY id DESC LIMIT 1").fetchone()
+    if not row:
+        return None
+    same = "source='demo'" if row["source"]=="demo" else "source<>'demo' AND path=?"
+    prev = db.execute("SELECT duration FROM ml_runs WHERE status='ok' AND duration>0 AND "+same+" ORDER BY id DESC LIMIT 1",
+                      () if row["source"]=="demo" else (cfg["path"],)).fetchone()
+    p = progress.read(progress_file(row["id"])) or dict(pct=0,upto=1,stage="Запуск расчёта")
+    elapsed = max(0.,(now()-datetime.fromisoformat(row["started"])).total_seconds())
+    return dict(run=row["id"],source=row["source"],pct=p["pct"],upto=p["upto"],stage=p["stage"],
+                elapsed=round(elapsed,1),expected=prev[0] if prev else None)
 
 
 def start(kind, warning=None):
@@ -309,7 +343,7 @@ def state(demo):
         runs = [dict(r) for r in db.execute("SELECT * FROM ml_runs ORDER BY id DESC LIMIT 50")]
         last = latest(db,demo,cfg)
         out = dict(config=cfg,version=VERSION,runs=runs,busy=LOCK.locked(),status=STATUS,
-                   last=dict(last) if last else None)
+                   last=dict(last) if last else None,progress=live(db,cfg))
         if last:
             from model import results
             import details
