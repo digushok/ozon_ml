@@ -322,29 +322,41 @@ def state(demo):
         return out
 
 
+# Страница, приложение для установки (манифест, service worker) и иконки.
+FILES = {"/":("index.html","text/html"),"/style.css":("style.css","text/css"),
+         "/app.js":("app.js","text/javascript"),"/sw.js":("sw.js","text/javascript"),
+         "/manifest.webmanifest":("manifest.webmanifest","application/manifest+json"),
+         "/favicon.ico":("icons/favicon.ico","image/x-icon"),
+         "/apple-touch-icon.png":("icons/apple-touch-icon.png","image/png"),
+         **{"/icons/"+n:("icons/"+n,"image/x-icon" if n.endswith(".ico") else "image/png") for n in
+            ("icon-192.png","icon-512.png","maskable-512.png","apple-touch-icon.png","favicon.ico")}}
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         # Проверку готовности Docker раз в минуту в журнал не пишем.
         if not self.path.startswith("/api/ping"):
             super().log_message(fmt,*args)
 
-    def reply(self, obj, code=200, mime="application/json", name=None):
+    def reply(self, obj, code=200, mime="application/json", name=None, cache="no-store"):
         body = obj if isinstance(obj,bytes) else json.dumps(obj,allow_nan=False).encode()
         self.send_response(code)
-        self.send_header("Content-Type",mime+"; charset=utf-8")
+        self.send_header("Content-Type",mime+("; charset=utf-8" if mime.startswith(("text/","application/")) else ""))
         if name:
             self.send_header("Content-Disposition","attachment; filename=\""+name+"\"")
         self.send_header("Content-Length",str(len(body)))
-        self.send_header("Cache-Control","no-store")
+        self.send_header("Cache-Control",cache)
+        if self.path=="/sw.js":
+            self.send_header("Service-Worker-Allowed","/")
         self.end_headers()
         self.wfile.write(body)
 
     def do_GET(self):
-        files = {"/":("index.html","text/html"),"/style.css":("style.css","text/css"),
-                 "/app.js":("app.js","text/javascript")}
-        if self.path in files:
-            name,mime = files[self.path]
-            return self.reply((ROOT/"static"/name).read_bytes(),mime=mime)
+        path = self.path.split("?",1)[0]
+        if path in FILES:
+            name,mime = FILES[path]
+            return self.reply((ROOT/"static"/name).read_bytes(),mime=mime,
+                              cache="no-cache" if name.startswith("icons/") else "no-store")
         if self.path == "/api/ping":
             return self.reply({"version":VERSION})
         if self.path in ("/api/state","/api/demo"):

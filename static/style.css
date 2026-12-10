@@ -45,3 +45,6 @@ th{text-align:left;color:#58647b;font-weight:600;border-bottom:1px solid #dfe4ee
 }
 .switch button{white-space:nowrap}
 @media(max-width:620px){td:first-child,th:first-child{min-width:150px}.scroll table{min-width:520px}#bars .row,.factor .row{flex-wrap:nowrap;align-items:flex-start}}
+.help{padding-left:18px;margin:8px 0}.help li{margin:6px 0}#appBox .row{gap:8px}
+@media(display-mode:standalone){header{padding-top:env(safe-area-inset-top)}}
+@media(max-width:620px){#install{flex:1 1 100%;order:-1}}

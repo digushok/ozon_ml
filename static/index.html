@@ -1,8 +1,13 @@
 <!doctype html><html lang="ru"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Аналитика Ozon</title><link rel="stylesheet" href="/style.css"></head>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Аналитика Ozon</title><link rel="stylesheet" href="/style.css">
+<link rel="manifest" href="/manifest.webmanifest"><meta name="theme-color" content="#087960">
+<link rel="icon" href="/icons/favicon.ico" sizes="any"><link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png">
+<link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
+<meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Аналитика Ozon"><meta name="apple-mobile-web-app-status-bar-style" content="default"></head>
 <body><header><div class="wrap"><strong><b>↗</b> Аналитика Ozon</strong> <small id="version"></small>
-<nav><button class="on" data-tab="home">Скидка</button><button data-tab="log">Журнал</button><button data-tab="settings">Настройки</button></nav></div></header>
+<nav><button id="install" class="primary" hidden>Установить</button><button class="on" data-tab="home">Скидка</button><button data-tab="log">Журнал</button><button data-tab="settings">Настройки</button></nav></div></header>
 <main class="wrap"><div class="row"><div><h1>Скидка Озона</h1><small id="status"></small></div>
 <div class="row"><button id="demo">Демо</button><button id="run" class="primary">Обучить сейчас</button></div></div>
 <p role="alert" id="error"></p>
@@ -24,5 +29,13 @@
 <small>Такие товары не входят в «Объяснение»: их скидку объясняет «День партии».</small>
 <label>Всегда объяснять эти SKU<input name="explain_skus" inputmode="numeric" placeholder="SKU через запятую"></label>
 <small>Например, товар на одной карточке, в названии которого есть слово партии.</small>
-<button class="primary">Сохранить</button> <output></output></form></article></section>
+<button class="primary">Сохранить</button> <output></output></form></article>
+<article id="appBox"><h2>Приложение и ярлык</h2><p id="appState"></p>
+<div class="row start"><button id="install2" class="primary" hidden>Установить приложение</button><button id="shortcut">Скачать ярлык на рабочий стол</button></div>
+<details id="appHelp"><summary>Как поставить вручную</summary><ul class="help">
+<li><b>Компьютер, Chrome или Edge:</b> значок установки справа в адресной строке или меню ⋮ → «Сохранить и поделиться» → «Установить» (в старых версиях — «Создать ярлык…» с галочкой «Открывать в отдельном окне»). Ярлык появится на рабочем столе и в меню «Пуск».</li>
+<li><b>Android, Chrome:</b> меню ⋮ → «Добавить на главный экран» или «Установить приложение».</li>
+<li><b>iPhone и iPad, Safari:</b> кнопка «Поделиться» → «На экран „Домой“».</li>
+<li><b>Любой браузер:</b> кнопка «Скачать ярлык на рабочий стол» выше — файл-ярлык откроет программу в браузере. Перетащите его на рабочий стол.</li>
+</ul><small id="appSecure"></small></details></article></section>
 </main><script src="/app.js"></script></body></html>
