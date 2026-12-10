@@ -336,3 +336,41 @@ function drawPlot(rows){
   '<path d="'+path('background')+'" class="p2"/><path d="'+path('pred')+'" class="p3"/><path d="'+path('target')+'" class="p1"/></svg>'+
   '<small>Скидка Озона, %. Оценка модели — по всем дням, на которых она обучена; честная ошибка — в проверке по неделям ниже.</small>'
 }
+
+// Установка как приложение и ярлык на рабочий стол.
+let installPrompt=null
+const standalone=()=>matchMedia('(display-mode: standalone)').matches||matchMedia('(display-mode: window-controls-overlay)').matches||navigator.standalone===true
+function appState(){
+ const ios=/iPhone|iPad|iPod/.test(navigator.userAgent)
+ $('install').hidden=$('install2').hidden=!installPrompt||standalone()
+ $('appState').textContent=standalone()?'Программа открыта как приложение. Ярлык уже на рабочем столе или экране «Домой».':
+  installPrompt?'Нажмите «Установить приложение»: появится отдельное окно и ярлык на рабочем столе.':
+  ios?'В Safari: «Поделиться» → «На экран „Домой“».':
+  'Если кнопки установки нет — способы вручную ниже или файл-ярлык.'
+ $('appSecure').textContent=isSecureContext?'':'Адрес открыт по http: браузер может не предложить «Установить». Ярлык и «Добавить на главный экран» работают всегда. Для полной установки откройте HTTPS-адрес сервера Tailscale с портом 10001.'
+}
+addEventListener('beforeinstallprompt',e=>{e.preventDefault();installPrompt=e;appState()})
+addEventListener('appinstalled',()=>{installPrompt=null;appState()})
+async function install(){
+ if(!installPrompt){document.querySelector('[data-tab=settings]').click();$('appHelp').open=true;return}
+ installPrompt.prompt();await installPrompt.userChoice;installPrompt=null;appState()
+}
+$('install').onclick=$('install2').onclick=install
+$('shortcut').onclick=()=>{
+ const url=location.origin+'/',ua=navigator.userAgent,name='Аналитика Ozon'
+ const [file,text,type]=/Mac/.test(ua)&&!/iPhone|iPad/.test(ua)?
+  [name+'.webloc','<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0"><dict><key>URL</key><string>'+url+'</string></dict></plist>\n','application/xml']:
+  /Linux/.test(ua)&&!/Android/.test(ua)?
+  [name+'.desktop','[Desktop Entry]\nType=Link\nName='+name+'\nURL='+url+'\nIcon=web-browser\n','application/x-desktop']:
+  [name+'.url','[InternetShortcut]\r\nURL='+url+'\r\nIconFile='+location.origin+'/favicon.ico\r\nIconIndex=0\r\n','application/octet-stream']
+ const a=document.createElement('a')
+ a.href=URL.createObjectURL(new Blob([text],{type}));a.download=file
+ document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),1000)
+}
+appState()
+if('serviceWorker' in navigator&&isSecureContext)navigator.serviceWorker.register('/sw.js').catch(()=>{})
+// Быстрые действия ярлыка приложения: ?mode=explain — «Объяснение», ?tab=log — журнал.
+{const q=new URLSearchParams(location.search)
+ if(q.get('mode')==='explain'){view().mode='explain';remember()}
+ if(q.get('tab'))document.querySelector('nav button[data-tab="'+q.get('tab')+'"]')?.click()
+ if(q.size)history.replaceState(null,'','/')}

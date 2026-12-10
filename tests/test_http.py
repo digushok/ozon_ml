@@ -24,8 +24,22 @@ class HttpTest(unittest.TestCase):
                     with urlopen(req,timeout=15) as response:
                         return response.read()
                 try:
-                    for path in ["/","/app.js","/style.css","/api/ping"]:
-                        self.assertTrue(call(path))
+                    for path in ["/","/app.js","/style.css","/api/ping","/sw.js","/favicon.ico","/?mode=explain",
+                                 "/icons/icon-192.png","/icons/icon-512.png","/icons/maskable-512.png","/apple-touch-icon.png"]:
+                        self.assertTrue(call(path),path)
+                    manifest = json.loads(call("/manifest.webmanifest"))
+                    self.assertEqual((manifest["display"],manifest["start_url"][:1]),("standalone","/"))
+                    sizes = {i["sizes"] for i in manifest["icons"]}
+                    self.assertTrue({"192x192","512x512"} <= sizes)
+                    self.assertTrue(any(i.get("purpose")=="maskable" for i in manifest["icons"]))
+                    for i in manifest["icons"]:
+                        png = call(i["src"])
+                        self.assertEqual(png[:8],b"\x89PNG\r\n\x1a\n")
+                        w,h = int.from_bytes(png[16:20],"big"),int.from_bytes(png[20:24],"big")
+                        self.assertEqual(f"{w}x{h}",i["sizes"])
+                    page = call("/").decode()
+                    for tag in ('rel="manifest"','rel="apple-touch-icon"','name="theme-color"'):
+                        self.assertIn(tag,page)
                     call("/api/config",dict(app.DEFAULT,path=str(Path(tmp)/"ozon.db")))
                     call("/api/start",{"demo":True})
                     self.assertTrue(app.LOCK.acquire(timeout=90))
