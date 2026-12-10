@@ -89,6 +89,7 @@ def process(db,src,run,today,cfg):
     from features import frame
     from model import train
     import details
+    import advice
     import explain
     import progress
     cfg = {**DEFAULT,**cfg}
@@ -124,6 +125,9 @@ def process(db,src,run,today,cfg):
     explain.fill(db,run,x[x.day<pd_day(today)],cols+explain.EXTRA)
     progress.span(79,93,5,"Объяснение: товары на одной карточке")
     explain.run(db,src,run,x,cols,today,cfg)
+    progress.step(93,"Что сделать: партии",95)
+    advice.batches(db,run,x,today)
+    explain.prune(db,run,"ml_batches")
     importance = sh.abs().mul(te.units,axis=0).sum()/te.units.sum()
     top = json.dumps(importance.nlargest(10).to_dict(),ensure_ascii=False)
     peak = None
@@ -307,6 +311,22 @@ def explanation(data):
         return explain.analyze(db,last["id"],shop,details.picked(db,last["id"],shop,groups,skus),window)
 
 
+def advising(data):
+    shop,groups,skus = selection(data)
+    import advice
+    import details
+    import explain
+    with local() as db:
+        last = latest(db,bool(data.get("demo")))
+        if not last:
+            raise ValueError("Нет готового расчёта")
+        run = last["id"]
+        db.executescript(explain.SCHEMA)
+        cases = [dict(r) for r in db.execute("""SELECT sku,type,effect,status FROM ml_events
+                     WHERE run_id=? AND shop=? AND window=3""",(run,shop))]
+        return advice.advise(db,run,shop,details.picked(db,run,shop,groups,skus),explain.summary,explain.event_name,cases)
+
+
 def explore(data):
     shop,groups,skus = selection(data)
     import details
@@ -435,6 +455,8 @@ class Handler(BaseHTTPRequestHandler):
                                                 sales=sales,batch_words=batch_words,explain_skus=explain_skus),ensure_ascii=False),))
             elif self.path=="/api/explore":
                 return self.reply(explore(data))
+            elif self.path=="/api/advice":
+                return self.reply(advising(data))
             elif self.path=="/api/explain":
                 return self.reply(explanation(data))
             elif self.path=="/api/report":

@@ -57,3 +57,9 @@ th{text-align:left;color:#58647b;font-weight:600;border-bottom:1px solid #dfe4ee
 @keyframes flow{from{background-position:200% 0}to{background-position:0 0}}
 @media(prefers-reduced-motion:reduce){.bar>div{animation:none;transition:none}}
 @media(max-width:620px){.progress{border-radius:12px;padding:12px 13px}}
+/* «Что сделать»: советы с полосой уверенности слева. */
+.rec{border-left:4px solid #c9d1e0;padding:8px 10px;margin:8px 0;background:#fafbfd;border-radius:0 8px 8px 0}
+.rec.high{border-color:#08755e}.rec.medium{border-color:#d9a21b}.rec.low{border-color:#c9d1e0}
+.rec .gain{color:#08755e;font-weight:600;white-space:nowrap}
+.rec.high .conf{background:#dff3ec;color:#08755e}.rec.medium .conf{background:#fbf0d3;color:#7a5a06}
+.switch button{white-space:nowrap}

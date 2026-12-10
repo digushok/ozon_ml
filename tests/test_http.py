@@ -24,7 +24,7 @@ class HttpTest(unittest.TestCase):
                     with urlopen(req,timeout=15) as response:
                         return response.read()
                 try:
-                    for path in ["/","/app.js","/style.css","/api/ping","/sw.js","/favicon.ico","/?mode=explain",
+                    for path in ["/","/app.js","/style.css","/api/ping","/sw.js","/favicon.ico","/?mode=explain","/?mode=advice",
                                  "/icons/icon-192.png","/icons/icon-512.png","/icons/maskable-512.png","/apple-touch-icon.png"]:
                         self.assertTrue(call(path),path)
                     manifest = json.loads(call("/manifest.webmanifest"))
@@ -76,5 +76,9 @@ class HttpTest(unittest.TestCase):
                     for kind in ("Группа","Товар","Все выбранные"):
                         self.assertTrue(any(l.startswith("Важность;"+shop+";"+kind+";") for l in lines),kind)
                     self.assertTrue(any(l.startswith("Прогноз;") for l in lines))
+                    advice = json.loads(call("/api/advice",{"demo":True,"shop":shop}))
+                    self.assertTrue(advice["products"])
+                    self.assertTrue(all("recs" in p and "steps" in p for p in advice["products"]))
+                    self.assertTrue(any(l.startswith("Что если: цена;") for l in lines))
                 finally:
                     server.shutdown()

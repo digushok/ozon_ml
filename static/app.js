@@ -30,7 +30,7 @@ function report(d){
  $('result').innerHTML=(m.preliminary||demo||d.stale?'<div class="notice"><strong>Предварительно — решения не принимать</strong><br>'+(demo?'Демо на вымышленных заказах. ':'')+(d.stale?'Расчёт устарел. ':'')+'Дней с продажами — '+m.history+', нужно '+d.config.days+'. Выигрыш — '+fmt(m.gain)+'%, нужно '+d.config.gain+'%.</div>':'')+
  '<p>Модель показывает связи, а не причины. Расчёт от '+esc(d.last.started.slice(0,10))+'.</p>'+
  '<article class="picker"><div class="row"><select aria-label="Магазин" id="shop">'+shopOptions(d.catalog.map(i=>i.shop))+'</select><button id="pick" aria-expanded="false"></button>'+
- '<div class="switch" role="tablist"><button role="tab" data-mode="forecast">Прогноз</button><button role="tab" data-mode="explain">Объяснение</button></div></div>'+
+ '<div class="switch" role="tablist"><button role="tab" data-mode="advice">Что сделать</button><button role="tab" data-mode="explain">Объяснение</button><button role="tab" data-mode="forecast">Прогноз</button></div></div>'+
  '<div id="panel" class="panel" hidden><input id="find" type="search" placeholder="Найти группу, SKU, артикул или название" aria-label="Поиск"><div id="list" class="list"></div><div class="row"><button id="clearSel">Сбросить выбор</button><button id="closeSel" class="primary">Готово</button></div></div>'+
  '<div id="chips" class="chips"></div></article>'+
  '<div id="forecastView"><article><h2>Что важнее всего</h2><p><small id="scope"></small></p><div id="bars"></div></article><div id="details"></div>'+
@@ -40,7 +40,7 @@ function report(d){
  (m.no_lag!=null?'<p><small>Смещение модели '+signed(m.bias)+' п. п. Без «Скидки вчера» ошибка '+fmt(m.no_lag)+' п. п., без признаков уровня магазина — '+fmt(m.no_shop)+' п. п.</small></p>':'')+
  (m.mae_level!=null?'<p><small>Цель «скидка дня» — ошибка '+fmt(m.mae_level)+' п. п., цель «изменение за сутки» — '+fmt(m.mae_change)+' п. п. Цель меняется в настройках.</small></p>':'')+
  (d.segments?.length?'<details><summary>Точность по срезам</summary>'+table(['Срез','Штук','Модель','Как вчера','По дню партии','Смещение'],d.segments.map(g=>[esc(g.segment),fmt(g.units),fmt(g.mae),fmt(g.lag),fmt(g.curve),signed(g.bias)]))+'<small>Ошибка в п. п., меньше — лучше. Смещение: плюс — модель завышает скидку.</small></details>':'')+'<small>Меньше — лучше. Данные по дню партии есть для '+fmt(m.curve_coverage)+'% штук, за вчера — для '+fmt(m.lag_coverage)+'%. Для пропусков взята средняя скидка магазина за прошлые 28 дней, затем средняя по обучению.</small></article></div>'+
- '<div id="explainView" hidden></div>'+
+ '<div id="explainView" hidden></div><div id="adviceView" hidden></div>'+
  '<article><details id="fillBox"><summary><b>Заполненность признаков</b> <small id="fillSum"></small></summary><p><small>По выбранным товарам (или по всему магазину), доля дней с продажами, где значение есть. Пустой или не меняющийся признак модель оценить не может — его нужно чинить в «Статистике Ozon».</small></p><div id="fill"></div></details></article>'
  if(!demo && d.last.top10){
   const run=d.last
@@ -101,11 +101,13 @@ load()
 const signed=v=>(v>0?'+':'')+fmt(v)
 // Выбор групп и товаров хранится в браузере отдельно для демо и своих данных.
 const store=JSON.parse(localStorage.getItem('ozonml-ui')||'{}')
-const view=()=>store[demo?'demo':'real']??={groups:[],skus:[],feature:null,sku:null,report:null,mode:'forecast',window:3,focus:''}
+const view=()=>store[demo?'demo':'real']??={groups:[],skus:[],feature:null,sku:null,report:null,mode:'advice',window:3,focus:'',v09:1}
 const remember=()=>localStorage.setItem('ozonml-ui',JSON.stringify(store))
 let token=0,pending,current=null,drawChange=()=>{}
 function setupSelection(d){
  const ui=view()
+ // С 0.9.0 главный экран — «Что сделать».
+ if(!ui.v09){ui.mode='advice';ui.v09=1;remember()}
  const shops=[...new Set(d.catalog.map(i=>i.shop))]
  if(!shops.length){$('bars').textContent='Нет строк проверки. Обучите модель заново.';return}
  if(!shops.includes(ui.shop))Object.assign(ui,{shop:shops[0],groups:[],skus:[]})
@@ -131,8 +133,9 @@ function setupSelection(d){
  drawList();refresh()
 }
 function showMode(){
- const ui=view(),explain=ui.mode==='explain'
- $('forecastView').hidden=explain;$('explainView').hidden=!explain
+ const ui=view()
+ if(!['advice','explain','forecast'].includes(ui.mode))ui.mode='advice'
+ $('forecastView').hidden=ui.mode!=='forecast';$('explainView').hidden=ui.mode!=='explain';$('adviceView').hidden=ui.mode!=='advice'
  document.querySelectorAll('.switch button').forEach(b=>{const on=b.dataset.mode===ui.mode;b.classList.toggle('on',on);b.setAttribute('aria-selected',on)})
 }
 const product=i=>[i.sku,i.offer_id,i.name].filter(Boolean).join(' · ')
@@ -180,7 +183,12 @@ async function refresh(){
    const x=await api('explain',{demo,shop:ui.shop,groups:ui.groups,skus:ui.skus,window:ui.window})
    if(mine===token)renderExplain(x)
   }
- }catch(e){if(mine===token){$('scope').textContent=e.message;if(ui.mode==='explain')$('explainView').innerHTML='<article><p>'+esc(e.message)+'</p></article>'}}
+  if(ui.mode==='advice'){
+   $('adviceView').innerHTML='<article><p>Считаю…</p></article>'
+   const a=await api('advice',{demo,shop:ui.shop,groups:ui.groups,skus:ui.skus})
+   if(mine===token)renderAdvice(a)
+  }
+ }catch(e){if(mine===token){$('scope').textContent=e.message;if(ui.mode!=='forecast')$(ui.mode+'View').innerHTML='<article><p>'+esc(e.message)+'</p></article>'}}
 }
 function drawFill(rows){
  const bad=rows.filter(r=>r.note&&r.note.includes('модель не может'))
@@ -288,7 +296,7 @@ function renderExplain(x){
   '<div class="row"><h2>От чего зависит скидка</h2><select id="focus" aria-label="Товар"><option value="">Все выбранные ('+x.products.length+')</option>'+x.products.map(p=>'<option value="'+esc(p.sku)+'">'+esc(names[p.sku]||p.sku)+'</option>').join('')+'</select></div>'+
   (weak.length&&(!focus||focus.preliminary)?'<p class="warn"><b>Предварительно</b> — '+(focus?'':weak.map(p=>esc(names[p.sku]||p.sku)).join(', ')+': ')+'меньше '+x.min_days+' дней с продажами или меньше '+x.min_events+' чистых случаев ни по одному типу событий.</p>':'')+
   '<p><small>'+(focus?focus.days+' дн. с продажами · ':'')+'средний вклад по модулю за последние 120 дней, п. п. Уровень самого товара (SKU, магазин) — '+fmt(level)+' п. п., в список не входит.</small></p>'+
-  (used.slice(0,10).map(i=>'<div class="factor"><div class="row"><span>'+esc(label(i.feature))+' <small>'+esc(i.direction)+'</small></span><b>'+fmt(i.magnitude)+'</b></div><div class="track"><div style="width:'+100*i.magnitude/used[0].magnitude+'%"></div></div></div>').join('')||'<p>Модель не нашла связей.</p>')+
+  (used.length?leverBars(used):'<p>Модель не нашла связей.</p>')+
   '</article><article><h2>Скидка по дням</h2><div class="legend"><span class="l1">Скидка товара</span><span class="l2">Фон Озона</span><span class="l3">Оценка модели</span><span class="l4">Распродажа</span></div><div id="plot"></div></article>'+
   '<article><div class="row"><h2>До и после событий</h2><div class="switch small"><button data-w="3">± 3 дня</button><button data-w="7">± 7 дней</button></div></div>'+
   '<p><small>Скидка за '+x.window+' дн. до и после, день события не берётся. Эффект = изменение скидки товара − изменение фона Озона. Если в окне есть другое событие товара или распродажа — случай «смешано» и в итог не идёт.</small></p>'+
@@ -302,6 +310,48 @@ function renderExplain(x){
  drawPlot(series)
  $('download2').onclick=()=>downloadReport('dlstate2')
  bindAdd(x)
+}
+const levers={price:'Цена и индекс цены',actions:'Акции Озона',ads:'Реклама',stock:'Остатки и кластеры',card:'Карточка и отзывы',shop:'Рейтинг магазина'}
+const bar=(i,top)=>'<div class="factor"><div class="row"><span>'+esc(label(i.feature))+' <small>'+esc(i.direction)+(levers[i.lever]?' · '+levers[i.lever]:'')+'</small></span><b>'+fmt(i.magnitude)+'</b></div><div class="track"><div style="width:'+100*i.magnitude/top+'%"></div></div></div>'
+// Рычаги — то, что продавец меняет сам; фон — распродажи, день недели, общие движения Озона.
+function leverBars(used){
+ const top=used[0].magnitude,mine=used.filter(i=>i.lever&&i.lever!=='background'),rest=used.filter(i=>!i.lever||i.lever==='background')
+ return '<h3>Рычаги продавца</h3>'+(mine.slice(0,8).map(i=>bar(i,top)).join('')||'<p><small>Рычаги почти не связаны со скидкой.</small></p>')+
+  '<h3>Фон — от продавца не зависит</h3>'+(rest.slice(0,6).map(i=>bar(i,top)).join('')||'<p><small>—</small></p>')
+}
+const conf={high:'высокая',medium:'средняя',low:'низкая'},place={product:'',model:'такого у товара не было',none:'вне опыта модели'}
+const rub=v=>v==null?'—':Math.round(v).toLocaleString('ru')+' ₽'
+// Режим «Что сделать»: рычаги продавца, «что если», уверенность по «до и после», уроки партий.
+function renderAdvice(a){
+ const ui=view(),d=data
+ const names=Object.fromEntries(d.catalog.filter(i=>i.shop===ui.shop).map(i=>[i.sku,product(i)]))
+ const head='<div class="notice soft"><strong>Что сделать, чтобы скидка Озона была больше.</strong><br><small>Оценка по модели объяснения при том же фоне Озона: это связь, а не причина. Уверенность — по тому, совпадает ли оценка с прошлыми случаями «до и после». Меняйте по одному рычагу и смотрите результат.</small></div>'
+ const batches=a.batches.length?'<article><h2>Партии: что было связано с большей скидкой</h2><p><small>Скидка первых '+a.batch_days+' дней акции. Лучшая и худшая половины партий одной категории в магазине.</small></p>'+
+  a.batches.map(b=>'<h3>'+esc(b.category)+' <small>'+b.batches+' парт.</small></h3>'+(b.enough?'<p><small>Скидка: лучшие '+fmt(b.best_disc)+'%, худшие '+fmt(b.worst_disc)+'%</small></p><ul>'+b.tips.map(t=>'<li>'+esc(t)+'</li>').join('')+'</ul>':'<p><small>Мало партий для сравнения: нужно не меньше '+a.min_batches+'.</small></p>')).join('')+'</article>':''
+ if(!a.products.length){
+  $('adviceView').innerHTML='<article>'+head+'<h2>Нет товаров на одной карточке</h2><p>'+(ui.groups.length||ui.skus.length?'В выбранном только товары партиями — для них ниже сравнение партий.':'В магазине нет товаров на одной карточке с продажами.')+'</p></article>'+batches
+  return
+ }
+ if(!a.products.some(p=>p.sku===ui.focus))ui.focus=a.products.length===1?a.products[0].sku:''
+ const shown=ui.focus?a.products.filter(p=>p.sku===ui.focus):a.products,one=shown.length===1
+ const card=p=>{
+  const recs=p.recs.length?p.recs.map(r=>'<div class="rec '+r.confidence+'"><div class="row"><b>'+esc(r.title)+'</b><span class="gain">'+(r.info?signed(r.delta):'+'+fmt(r.delta))+' п. п.</span></div>'+
+   '<small>'+(r.keep?'Иначе скидка ниже на '+fmt(r.delta)+' п. п.':'Скидка '+fmt(r.disc)+'%'+(r.buyer!=null?' · покупатель платит '+rub(r.buyer):''))+'</small> <span class="tag conf">уверенность: '+conf[r.confidence]+'</span>'+(place[r.place]?' <span class="tag">'+place[r.place]+'</span>':'')+
+   '<br><small class="muted">'+esc(r.why)+'</small></div>').join(''):'<p>Заметных рычагов нет: ни одно изменение не двигает скидку больше чем на '+fmt(a.min_gain)+' п. п.</p>'
+  const steps=p.steps.length?table(['Цена продавца','Скидка Озона','Изменение','Покупатель платит',''],[{m:1,price:p.price,disc:p.pred,delta:0,buyer:p.buyer,place:'product'},...p.steps].sort((x,y)=>x.m-y.m).map(s=>[(s.m===1?'<b>сейчас</b> ':signed(Math.round((s.m-1)*100))+'% · ')+rub(s.price),fmt(s.disc)+'%',s.m===1?'—':'<b class="'+(s.delta>0?'ok':'warn')+'">'+signed(s.delta)+'</b>',rub(s.buyer),place[s.place]?'<small class="muted">'+place[s.place]+'</small>':''])):'<p><small>Цены нет — «что если» по цене не считается.</small></p>'
+  const other=p.levers.length?table(['Действие','Что меняется','Скидка','Изменение',''],p.levers.map(s=>[esc(s.title),'<small>'+Object.entries(s.changes).map(([c,[x,y]])=>esc(label(c))+': '+pp(x)+' → '+pp(y)).join('<br>')+'</small>',fmt(s.disc)+'%','<b class="'+(s.delta>=a.min_gain?'ok':s.delta<=-a.min_gain?'warn':'muted')+'">'+signed(s.delta)+'</b>',place[s.place]?'<small class="muted">'+place[s.place]+'</small>':''])):''
+  return '<article><h2>'+esc(names[p.sku]||p.sku)+'</h2>'+
+   '<div class="cards"><div>Скидка сейчас<br><strong>'+fmt(p.pred)+'%</strong><br><small>факт '+esc(p.day.slice(8,10)+'.'+p.day.slice(5,7))+': '+fmt(p.actual)+'%</small></div><div>Фон Озона<br><strong>'+pp(p.background)+'%</strong><br><small>от продавца не зависит</small></div><div>Цена продавца<br><strong>'+rub(p.price)+'</strong><br><small>покупатель '+rub(p.buyer)+'</small></div></div>'+
+   '<h3>Что сделать</h3>'+recs+(p.quiet.length?'<p><small class="muted">Почти не влияет: '+esc(p.quiet.join(', '))+'.</small></p>':'')+
+   (one?'<h3>Что если изменить цену</h3>'+steps+(other?'<h3>Что если — другие рычаги</h3>'+other:''):'<details><summary>Что если: цена и другие рычаги</summary>'+steps+other+'</details>')+'</article>'
+ }
+ $('adviceView').innerHTML='<article>'+head+'<div class="row"><h2>Товары на одной карточке</h2><select id="focus2" aria-label="Товар"><option value="">Все выбранные ('+a.products.length+')</option>'+a.products.map(p=>'<option value="'+esc(p.sku)+'">'+esc(names[p.sku]||p.sku)+'</option>').join('')+'</select></div>'+
+  '<p><small>«Что если» — на последнем дне с продажами, всё остальное как было. Значения, которых у товара не было, помечены: модель их не видела и может ошибаться.</small></p></article>'+
+  shown.map(card).join('')+batches+
+  '<article><h2>Скачать отчёт</h2><p><small>CSV для Excel: советы, «что если», партии, объяснение и «до и после».</small></p><button id="download3" class="primary">Скачать отчёт</button> <small id="dlstate3"></small></article>'
+ $('focus2').value=ui.focus
+ $('focus2').onchange=()=>{ui.focus=$('focus2').value;remember();renderAdvice(a)}
+ $('download3').onclick=()=>downloadReport('dlstate3')
 }
 function bindAdd(x){
  if(!$('addCards'))return
@@ -370,9 +420,9 @@ $('shortcut').onclick=()=>{
 }
 appState()
 if('serviceWorker' in navigator&&isSecureContext)navigator.serviceWorker.register('/sw.js').catch(()=>{})
-// Быстрые действия ярлыка приложения: ?mode=explain — «Объяснение», ?tab=log — журнал.
+// Быстрые действия ярлыка приложения: ?mode=advice|explain|forecast — режим, ?tab=log — журнал.
 {const q=new URLSearchParams(location.search)
- if(q.get('mode')==='explain'){view().mode='explain';remember()}
+ if(['advice','explain','forecast'].includes(q.get('mode'))){Object.assign(view(),{mode:q.get('mode'),v09:1});remember()}
  if(q.get('tab'))document.querySelector('nav button[data-tab="'+q.get('tab')+'"]')?.click()
  if(q.size)history.replaceState(null,'','/')}
 
