@@ -93,7 +93,8 @@ BASE = CATS + ["price", "delta", "ratio", "age", "since_first", "before_action",
                "action_days", "boost", "action_share", "multi", "weekday", "month_day", "cancel", "premium",
                "bank", "lag", "recent", "curve_jump", "lag_gap", "old_ratio", "min_ratio"] + \
        [x for x in MART if x not in CATS] + \
-       ["comp_ozon_gap", "comp_external_gap", "comp_ozon_change", "comp_external_change"]
+       ["comp_ozon_gap", "comp_external_gap", "comp_ozon_change", "comp_external_change"] + \
+       ["shop_ads_1", "shop_ads_3", "shop_ads_7", "shop_ads_10", "shop_ads_14", "shop_ads_sum10"]
 CURVE_BATCHES = 5
 
 # Последний снимок дня с индексом цен. Минимальные цены конкурентов Ozon подбирает сам.
@@ -239,6 +240,13 @@ def frame(db, today, forecast=False):
     seller = x.seller_price_eod.where(x.seller_price_eod>0)
     x["old_ratio"] = x.old_price_eod/seller
     x["min_ratio"] = x.min_price_eod/seller
+    # Расход магазина на рекламу 1, 3, 7, 10, 14 дней назад и за 10 дней — только прошлые дни (с 0.11.0).
+    import shopads
+    ads,_ = shopads.read(db,today)
+    lagged = shopads.lag_features(ads,pd.Timestamp(today)+pd.Timedelta(days=1))
+    x = x.merge(lagged.assign(shop=lagged.shop.astype(str)),how="left",
+                left_on=[x.shop.astype(str),"day"],right_on=["shop","day"],suffixes=("","_ads"))
+    x = x.drop(columns=[c for c in x if c.endswith("_ads") or c.startswith("key_")])
     x = x.merge(action_days(db,read),on=DAY,how="left")
     x = x.merge(competitors(read(COMPETITORS)), on=DAY, how="left")
     groups = x.dropna(subset=["group_key","batch_start"]).drop_duplicates(["shop","group_key"])

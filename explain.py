@@ -23,7 +23,9 @@ CREATE TABLE IF NOT EXISTS ml_events(run_id INTEGER,shop TEXT,sku TEXT,grp TEXT,
 CREATE INDEX IF NOT EXISTS ml_events_run ON ml_events(run_id,shop);
 """
 # Готовые итоги, а не причины: в объяснении «съедают» вклад остальных признаков.
-DROP = {"lag", "lag_gap", "curve_jump", "recent"}
+# Расход магазина с лагом — вопрос «Рекламы магазина», в объяснении товара его заменяет фон того же дня.
+DROP = {"lag", "lag_gap", "curve_jump", "recent", "shop_ads_1", "shop_ads_3", "shop_ads_7", "shop_ads_10", "shop_ads_14",
+        "shop_ads_sum10"}
 EXTRA = ["background", "sale"]
 DEFAULT_BATCH = "карта памяти, карты памяти, карты, флеш"
 HISTORY_DAYS = 120

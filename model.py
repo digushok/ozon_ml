@@ -120,7 +120,7 @@ def save_weeks(db,run,mode,rows):
 
 
 # Признаки уровня магазина: одинаковы у всех товаров магазина в один день.
-SHOPWIDE = ("recent","shop_review_avg")
+SHOPWIDE = ("recent","shop_review_avg","shop_ads_1","shop_ads_3","shop_ads_7","shop_ads_10","shop_ads_14","shop_ads_sum10")
 
 
 def segments(te,pred,fallback):

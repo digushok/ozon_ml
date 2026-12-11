@@ -331,6 +331,7 @@ def report(db,run,shop,groups,skus,features,labels,separate=True,together=True,d
         if (not groups and not skus) or g in groups or k in skus:
             w.writerow(["Прогноз",place,"Товар",group_title(g),sku_title(k),"","","",day,"","",number(value)])
     advised(w,db,run,shop,pick,place,sku_title,labels)
+    advertised(w,db,run,shop,pick,place,sku_title)
     explained(w,ex.analyze(db,run,shop,pick,window,batches),place,sku_title,labels)
     return "\ufeff"+out.getvalue()
 
@@ -372,6 +373,91 @@ def advised(w,db,run,shop,pick,place,sku_title,labels):
             continue
         for t in b["tips"]:
             w.writerow(["Партии",place,b["category"],t,"","лучшие "+number(b["best_disc"])+" / худшие "+number(b["worst_disc"])])
+
+
+def share(v):
+    return "" if v is None else number(100*v)
+
+
+def advertised(w,db,run,shop,pick,place,sku_title):
+    """Раздел «Реклама магазина»: что было в прошлом (эпизоды, лаги, обратный порядок) и прогноз с проверенной точностью."""
+    import shopads as sa
+    w.writerow([])
+    try:
+        r = sa.load(db,run,shop,pick or [])
+    except ValueError as exc:
+        w.writerow(["Реклама магазина",str(exc)])
+        return
+    w.writerow(["Реклама магазина · расход — сумма по SKU из витрины (ads_expense, иначе CPC + CPO), московские сутки · "+
+                r["drr_note"]+" · выручка: "+r["revenue_note"]+" · изменение скидки — SKU к себе вчера, не меньше "+
+                str(r["min_units"])+" оплаченных шт. в оба дня, медиана по не меньше "+str(r["min_skus"])+" SKU · скачок — от +"+
+                number(float(r["jump"]))+" п. п. · повышенный день — расход от "+number(100*float(r["elevated"]))+"% среднего за 7 дней"])
+    f = r["forecast"]
+    w.writerow(["Реклама: прогноз (проверенная точность)","Магазин","День","Модель","Изменение скидки, п. п.",
+                "Вероятность скачка, %","Ошибка на проверке, п. п.","Дат проверки","Brier","Brier по обычной частоте","Лаг"])
+    if f.get("status"):
+        w.writerow(["Реклама: прогноз",place,f.get("day",""),"",f["status"]])
+    else:
+        w.writerow(["Реклама: прогноз",place,f["day"],r["models_names"][f["model"]],number(f["change"]),share(f["prob"]),
+                    number(f["mae"]),f["dates"],number(f["brier"]),number(f["base_brier"]),f.get("lag") or ""])
+    c = r["check"]
+    w.writerow(["Реклама: проверка на будущих неделях",place,"Вывод: "+c.get("verdict","")])
+    w.writerow(["Реклама: проверка","Магазин","Модель","Дат","Эпизодов","Ошибка, п. п.","Ошибка вне распродаж","Ошибка в распродажи",
+                "Brier","Brier по обычной частоте","Обычная частота скачка, %","Скачков","Ложных срабатываний","Пойманных",
+                "Недель лучше А","Лаги, выбранные на обучении"])
+    for m,x in c.get("models",{}).items():
+        if x.get("status"):
+            w.writerow(["Реклама: проверка",place,r["models_names"][m],x["status"]])
+            continue
+        w.writerow(["Реклама: проверка",place,r["models_names"][m],x["dates"],"" if x["episodes"] is None else x["episodes"],
+                    number(x["mae"]),number(x["mae_ordinary"]),number(x["mae_sale"]),number(x["brier"]),number(x["base_brier"]),
+                    share(x["base_rate"]),x["jumps"],x["false_alarms"],x["caught"],
+                    "" if x["weeks_better"] is None else x["weeks_better"],", ".join(str(v) for v in c.get("lags",[]))])
+    for part,text in r.get("parts",{}).items():
+        w.writerow(["Реклама: проверка",place,"Только "+("постоянные карточки" if part=="cards" else "партии"),text])
+    k = r.get("sku_check",{})
+    if not k.get("status"):
+        w.writerow(["Реклама: модель SKU",place,"Ошибка по общему фону "+number(k["background"])+" п. п., со своими расходами и "
+                    "расходами остальных "+number(k["with_spend"])+" п. п. · строк "+str(k["rows"])])
+    w.writerow(["Реклама: лаги (описание прошлого)","Магазин","Лаг, дн.","Повышенных дат","Скачок после них, %","Остальных дат",
+                "Скачок в остальные даты, %","Среднее изменение после, п. п.","Среднее в остальные, п. п.","Эпизодов","Эпизодов со скачком",
+                "Ожидаемо при обычной частоте, %","Контроль: стабильная своя реклама, %","Контроль: остальные даты, %",
+                "Вне распродаж, %","Распродажи, %","Карточки, %","Партии, %","Постепенный подъём, п. п.","Накопленный расход: скачок, %",
+                "Статус","Замечания"])
+    for x in r.get("lag_table",[]):
+        a = x["all"]
+        w.writerow(["Реклама: лаги",place,x["lag"],a["dates"],share(a["rate"]),a["other_dates"],share(a["base_rate"]),
+                    number(a["mean"]),number(a["base_mean"]),x["episodes"]["known"],x["episodes"]["hits"],share(x["episodes"]["expected"]),
+                    share(x["control"]["rate"]),share(x["control"]["base_rate"]),share(x["ordinary"]["rate"]),share(x["sale"]["rate"]),
+                    share(x["cards"]["rate"]),share(x["batches"]["rate"]),number(x["gradual"]["mean"]),share(x["cum"]["rate"]),
+                    x["status"],x["note"]])
+    w.writerow(["Реклама: обратный порядок","Магазин","Лаг, дн.","После скачка скидок: повышенный расход, %","Дат",
+                "Без скачка, %","После роста заказов: повышенный расход, %","Без роста заказов, %"])
+    for x in r.get("reverse",[]):
+        w.writerow(["Реклама: обратный порядок",place,x["lag"],share(x["jump"]["rate"]),x["jump"]["dates"],share(x["jump"]["base_rate"]),
+                    share(x["orders"]["rate"]),share(x["orders"]["base_rate"])])
+    for e in r.get("episodes",[])[::-1]:
+        w.writerow(["Реклама: эпизод",place,e["start"],e["kind"],sku_title(e["main"]) if e["main"] else ""," ".join(e["lines"])])
+        w.writerow(["Реклама: возможные объяснения",place,e["start"],"","","; ".join(e["explanations"])])
+    for x in r.get("outlook",[]):
+        w.writerow(["Реклама: чего ждать (по прошлому, не прогноз)",place,x["day"],"Через "+str(x["lag"])+" дн. после всплеска "+x["episode"],
+                    "раньше скачок в "+share(x["rate"])+"% случаев, в обычные дни "+share(x["base_rate"])+"%",x["status"]])
+    w.writerow(["Реклама: по дням","Магазин","День","Расход по SKU, ₽","CPC, ₽","CPO, ₽","Итог кампаний, ₽","Не распределено по SKU, ₽",
+                "Выручка, ₽","ДРР, %","Среднее за 7 дней, ₽","Повышенный","Медиана изменения скидки, п. п.","С весами, п. п.","SKU",
+                "Штук","Распродажа","Искажённый интервал"])
+    for x in r.get("daily",[])[-60:]:
+        w.writerow(["Реклама: по дням",place,x["day"],number(x["spend"]),number(x["cpc"]),number(x["cpo"]),number(x["campaigns"]),
+                    number(x["unallocated"]),number(x["revenue"]),number(x["drr"]),number(x["base"]),
+                    "" if x["elevated"] is None else ("да" if x["elevated"] else "нет"),number(x["y"]),number(x["yw"]),x["n"],
+                    number(x["n_units"]),"да" if x["sale"] else "","да" if x["skip"] else ""])
+    for cd in r.get("cards",[]):
+        w.writerow(["Реклама: товар","Магазин","Товар","День","Своё изменение, п. п.","Фон без него, п. п.","Фон без его группы, п. п.",
+                    "Сверх фона, п. п.","SKU в фоне","Свой расход, ₽","Расход остальных, ₽","Расход магазина, ₽","Прирост магазина к вчера, ₽",
+                    "Его вклад, ₽","Доля, %","Пояснение"])
+        for x in cd["rows"][-30:]:
+            w.writerow(["Реклама: товар",place,sku_title(cd["sku"]),x["day"],number(x["change"]),number(x["background"]),
+                        number(x["background_group"]),number(x["excess"]),x["n"],number(x["spend"]),number(x["others"]),number(x["shop"]),
+                        number(x["delta"]),number(x["sku_delta"]),share(x["share"]),x["note"]])
 
 
 def explained(w,r,place,sku_title,labels):

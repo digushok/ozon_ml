@@ -18,7 +18,8 @@ ROOT = Path(__file__).resolve().parent
 DATA = Path(os.getenv("DATA_DIR", ROOT/"data"))
 # Новые установки — цель «изменение за сутки». Настройки до 0.7.0 без цели остаются на «скидке дня».
 DEFAULT = dict(path="/ozon_data/ozon.db", at="08:00", fallback="12:00", days=90, gain=10, target="change",
-               sales="11.11, чёрная пятница", batch_words="карта памяти, карты памяти, карты, флеш", explain_skus="")
+               sales="11.11, чёрная пятница", batch_words="карта памяти, карты памяти, карты, флеш", explain_skus="",
+               ads_skip="", ads_min_units=5)
 LOCK = threading.Lock()
 STOPPING = False
 INTERRUPTED = "Расчёт прерван при остановке сервера"
@@ -125,9 +126,17 @@ def process(db,src,run,today,cfg):
     explain.fill(db,run,x[x.day<pd_day(today)],cols+explain.EXTRA)
     progress.span(79,93,5,"Объяснение: товары на одной карточке")
     explain.run(db,src,run,x,cols,today,cfg)
-    progress.step(93,"Что сделать: партии",95)
+    progress.step(93,"Что сделать: партии",94)
     advice.batches(db,run,x,today)
     explain.prune(db,run,"ml_batches")
+    progress.step(94,"Реклама магазина и скидки",97)
+    import shopads
+    titles = {}
+    for s,k,o,n in db.execute("SELECT shop,sku,offer_id,name FROM ml_names WHERE run_id=?",(run,)):
+        titles.setdefault(str(s),{})[str(k)] = " · ".join(str(v) for v in (k,o,n) if v)
+    shopads.run(db,src,run,x,today,cfg,explain.chosen(x,src,cfg),is_demo,titles)
+    for table in ("ml_ads","ml_ads_sku"):
+        explain.prune(db,run,table)
     importance = sh.abs().mul(te.units,axis=0).sum()/te.units.sum()
     top = json.dumps(importance.nlargest(10).to_dict(),ensure_ascii=False)
     peak = None
@@ -328,6 +337,17 @@ def advising(data):
         return advice.advise(db,run,shop,details.picked(db,run,shop,groups,skus),explain.summary,explain.event_name,cases)
 
 
+def ads(data):
+    shop,groups,skus = selection(data)
+    import details
+    import shopads
+    with local() as db:
+        last = latest(db,bool(data.get("demo")))
+        if not last:
+            raise ValueError("Нет готового расчёта")
+        return shopads.load(db,last["id"],shop,details.picked(db,last["id"],shop,groups,skus) or [])
+
+
 def explore(data):
     shop,groups,skus = selection(data)
     import details
@@ -446,6 +466,11 @@ class Handler(BaseHTTPRequestHandler):
                 sale_days(sales,[2026])
                 batch_words = str(data.get("batch_words",DEFAULT["batch_words"]))[:500]
                 explain_skus = str(data.get("explain_skus",""))[:2000]
+                ads_skip = str(data.get("ads_skip",""))[:500]
+                sale_days(ads_skip,[2026])
+                ads_min_units = int(data.get("ads_min_units") or DEFAULT["ads_min_units"])
+                if not 1<=ads_min_units<=100:
+                    raise ValueError("Порог штук для рекламы — от 1 до 100")
                 if any(not k.strip().isdigit() for k in explain_skus.replace(";",",").split(",") if k.strip()):
                     raise ValueError("SKU через запятую, только цифры")
                 with config_lock(), local() as db:
@@ -454,9 +479,12 @@ class Handler(BaseHTTPRequestHandler):
                         db.execute("UPDATE ml_metrics SET preliminary=1 WHERE run_id IN (SELECT run_id FROM ml_predictions)")
                     db.execute("REPLACE INTO settings VALUES(1,?)",
                                (json.dumps(dict(path=str(path),at=at,fallback=fallback,days=days,gain=gain,target=target,
-                                                sales=sales,batch_words=batch_words,explain_skus=explain_skus),ensure_ascii=False),))
+                                                sales=sales,batch_words=batch_words,explain_skus=explain_skus,
+                                                ads_skip=ads_skip,ads_min_units=ads_min_units),ensure_ascii=False),))
             elif self.path=="/api/explore":
                 return self.reply(explore(data))
+            elif self.path=="/api/ads":
+                return self.reply(ads(data))
             elif self.path=="/api/advice":
                 return self.reply(advising(data))
             elif self.path=="/api/explain":
