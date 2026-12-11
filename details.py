@@ -332,6 +332,7 @@ def report(db,run,shop,groups,skus,features,labels,separate=True,together=True,d
             w.writerow(["Прогноз",place,"Товар",group_title(g),sku_title(k),"","","",day,"","",number(value)])
     advised(w,db,run,shop,pick,place,sku_title,labels)
     advertised(w,db,run,shop,pick,place,sku_title)
+    priced(w,db,run,shop,pick,place,sku_title)
     explained(w,ex.analyze(db,run,shop,pick,window,batches),place,sku_title,labels)
     return "\ufeff"+out.getvalue()
 
@@ -377,6 +378,70 @@ def advised(w,db,run,shop,pick,place,sku_title,labels):
 
 def share(v):
     return "" if v is None else number(100*v)
+
+
+def priced(w,db,run,shop,pick,place,sku_title):
+    """Раздел «Цена → скидка» (0.12.0): каждая смена цены, сценарий ±5% по выбранным товарам, «Как увеличить скидку»."""
+    import reprice as rp
+    w.writerow([])
+    try:
+        r = rp.load(db,run,shop,pick or [])
+    except ValueError as exc:
+        w.writerow(["Цена → скидка",str(exc)])
+        return
+    w.writerow(["Цена → скидка · позиции FBO с точной старой и новой ценой, до "+str(r["window_h"])+" ч с каждой стороны, "
+                "окно обрезается соседней сменой цены, минимум "+str(r["min_lines"])+" позиции с оплатой · оплата — медиана по штукам · "
+                "поглощено = новая цена × старая оплата / старая цена − новая оплата · доля — от ожидаемого изменения оплаты · "
+                "допуск «оплата сохранилась» ±"+number(float(r["hold"]))+"%"])
+    w.writerow(["Цена → скидка: смены","Магазин","Товар","Время (первая продажа по новой цене)","Время в кабинете","Эпизод",
+                "Цена до, ₽","Цена после, ₽","Изменение цены, %","Позиций до","Позиций после","Оплата до (медиана), ₽",
+                "Оплата после (медиана), ₽","Оплата до (средняя), ₽","Оплата после (средняя), ₽","Скидка до, %","Скидка после, %",
+                "Изменение скидки, п. п.","Оплата при прежней скидке, ₽","Поглощено ростом скидки, ₽","Доля поглощения, %",
+                "Изменение оплаты, ₽","Изменение оплаты, %","Итог","Скидка по суммам до/после, %","Среднее % по штукам до/после",
+                "Заказано с отменами до/после, шт.","Отмен до/после, шт.","Окно до/после, ч","Заказов в сутки до/после",
+                "Скидка через 1 / 2–3 / 4–7 сут., п. п. к «до»","Доля карт Ozon до/после, %","Изменение при прежних долях, п. п.",
+                "Пометки"])
+    want = set(pick or [])
+    for e in r["events"]:
+        if want and e["sku"] not in want:
+            continue
+        mix = e.get("mix") or {}
+        flags = [x for x,on in (("неполные сутки",e["incomplete"]),("распродажа",e["sale"]),("искажённый интервал",e["skip"]),
+                                ("нет остатка",e.get("no_stock")),(e["why"],not e["ok"])) if on]
+        sl = lambda a,b: number(a)+" / "+number(b)
+        w.writerow(["Цена → скидка: смены",place,sku_title(e["sku"]),e["t"],e.get("cabinet") or "",e["episode"],
+                    number(e["p0"]),number(e["p1"]),number(e["step"]),e["lines_before"],e["lines_after"],number(e.get("b0")),
+                    number(e.get("b1")),number(e.get("b0_mean")),number(e.get("b1_mean")),number(e.get("d0")),number(e.get("d1")),
+                    number(e.get("pp")),number(e.get("b_expected")),number(e.get("absorbed")),
+                    number(100*e["share"]) if e.get("share") is not None else "",number(e.get("buyer_change")),
+                    number(e.get("buyer_pct")),e.get("case_text") or "",sl(e.get("d0_sums"),e.get("d1_sums")),
+                    sl(e.get("d0_mean_pct"),e.get("d1_mean_pct")),sl(e["orders_before"],e["orders_after"]),
+                    sl(e["cancel_before"],e["cancel_after"]),sl(e["hours_before"],e["hours_after"]),
+                    sl(e.get("orders_day_before"),e.get("orders_day_after")),
+                    " / ".join("—" if s.get("status") else number(s.get("pp")) for s in e["stages"]),
+                    sl(100*mix["bank_before"],100*mix["bank_after"]) if mix else "",number(mix.get("pp_standardized")),
+                    ", ".join(flags)])
+    for sc in r["skus"]:
+        for c in sc["cases"]:
+            ck = c.get("check") or {}
+            w.writerow(["Цена → скидка: сценарий",place,sku_title(sc["sku"]),"цена "+("+" if c["size"]>0 else "−")+number(abs(c["size"]))+"%",
+                        "текущая "+number(sc["price"]),"сценарная "+number(c.get("scenario_price")),
+                        "скидка сейчас "+number(sc.get("discount")),"изменение скидки "+number(c.get("pp")),
+                        "диапазон "+number(c.get("pp_min"))+" … "+number(c.get("pp_max")),
+                        "покупатель "+number(c.get("buyer_after")),"заказы, % "+number(c.get("orders_pct")),
+                        "эпизодов "+str(c["episodes"]),
+                        ck.get("status") or ("ошибка на отложенных "+number(ck.get("mae"))+" п. п. против "+number(ck.get("mae_naive"))+
+                                             " у «не изменится», эпизодов "+str(ck.get("n"))) if c["episodes"] else "",
+                        c.get("status") or ""])
+            for e in c["examples"]:
+                w.writerow(["Цена → скидка: пример",place,sku_title(sc["sku"]),e["day"],number(e["p0"])+" → "+number(e["p1"]),
+                            number(e["b0"])+" → "+number(e["b1"]),"п. п. "+number(e["pp"]),
+                            "поглощено "+number(e["absorbed"])+(" ("+number(100*e["share"])+"%)" if e["share"] is not None else ""),
+                            e["case"],"заказы, % "+number(e.get("orders_pct"))])
+    w.writerow(["Как увеличить скидку","Действие","Что это","Связь со скидкой","Оплата и заказы","Затраты продавца","Срок",
+                "Эпизоды и проверка"])
+    for l in r["levers"]:
+        w.writerow(["Как увеличить скидку",l["title"],l["kind"],l["link"],l["buyer"],l["cost"],l["timing"],l["episodes"]])
 
 
 def advertised(w,db,run,shop,pick,place,sku_title):

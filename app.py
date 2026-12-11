@@ -19,7 +19,7 @@ DATA = Path(os.getenv("DATA_DIR", ROOT/"data"))
 # Новые установки — цель «изменение за сутки». Настройки до 0.7.0 без цели остаются на «скидке дня».
 DEFAULT = dict(path="/ozon_data/ozon.db", at="08:00", fallback="12:00", days=90, gain=10, target="change",
                sales="11.11, чёрная пятница", batch_words="карта памяти, карты памяти, карты, флеш", explain_skus="",
-               ads_skip="", ads_min_units=5)
+               ads_skip="", ads_min_units=5, price_hold=1.0)
 LOCK = threading.Lock()
 STOPPING = False
 INTERRUPTED = "Расчёт прерван при остановке сервера"
@@ -136,6 +136,13 @@ def process(db,src,run,today,cfg):
         titles.setdefault(str(s),{})[str(k)] = " · ".join(str(v) for v in (k,o,n) if v)
     shopads.run(db,src,run,x,today,cfg,explain.chosen(x,src,cfg),is_demo,titles)
     for table in ("ml_ads","ml_ads_sku"):
+        explain.prune(db,run,table)
+    progress.step(97,"Смены цены и скидка",98)
+    import reprice
+    cards = explain.chosen(x,src,cfg)
+    pairs = {(str(s),str(k)) for s,k in x[["shop","sku"]].drop_duplicates().astype(str).itertuples(index=False)}
+    reprice.run(db,src,run,today,cfg,cards,pairs-cards,titles)
+    for table in ("ml_price","ml_price_sku"):
         explain.prune(db,run,table)
     importance = sh.abs().mul(te.units,axis=0).sum()/te.units.sum()
     top = json.dumps(importance.nlargest(10).to_dict(),ensure_ascii=False)
@@ -348,6 +355,17 @@ def ads(data):
         return shopads.load(db,last["id"],shop,details.picked(db,last["id"],shop,groups,skus) or [])
 
 
+def pricing(data):
+    shop,groups,skus = selection(data)
+    import details
+    import reprice
+    with local() as db:
+        last = latest(db,bool(data.get("demo")))
+        if not last:
+            raise ValueError("Нет готового расчёта")
+        return reprice.load(db,last["id"],shop,details.picked(db,last["id"],shop,groups,skus) or [])
+
+
 def explore(data):
     shop,groups,skus = selection(data)
     import details
@@ -471,6 +489,9 @@ class Handler(BaseHTTPRequestHandler):
                 ads_min_units = int(data.get("ads_min_units") or DEFAULT["ads_min_units"])
                 if not 1<=ads_min_units<=100:
                     raise ValueError("Порог штук для рекламы — от 1 до 100")
+                price_hold = float(data.get("price_hold") or DEFAULT["price_hold"])
+                if not 0<=price_hold<=10:
+                    raise ValueError("Допуск «оплата сохранилась» — от 0 до 10%")
                 if any(not k.strip().isdigit() for k in explain_skus.replace(";",",").split(",") if k.strip()):
                     raise ValueError("SKU через запятую, только цифры")
                 with config_lock(), local() as db:
@@ -480,11 +501,14 @@ class Handler(BaseHTTPRequestHandler):
                     db.execute("REPLACE INTO settings VALUES(1,?)",
                                (json.dumps(dict(path=str(path),at=at,fallback=fallback,days=days,gain=gain,target=target,
                                                 sales=sales,batch_words=batch_words,explain_skus=explain_skus,
-                                                ads_skip=ads_skip,ads_min_units=ads_min_units),ensure_ascii=False),))
+                                                ads_skip=ads_skip,ads_min_units=ads_min_units,
+                                                price_hold=price_hold),ensure_ascii=False),))
             elif self.path=="/api/explore":
                 return self.reply(explore(data))
             elif self.path=="/api/ads":
                 return self.reply(ads(data))
+            elif self.path=="/api/price":
+                return self.reply(pricing(data))
             elif self.path=="/api/advice":
                 return self.reply(advising(data))
             elif self.path=="/api/explain":
