@@ -402,6 +402,23 @@ def wave(day, sales):
     return 2.5*math.sin(day.toordinal()/35*2*math.pi) + (7 if day in sales else 0)
 
 
+# Реклама магазина: всплески у SKU 202, через 10 дней Озон поднимает скидку остальных товаров магазина на 4 п. п.
+# на 5 дней. Дни от начала периода и длина всплеска; у «Южного» всё на 3 дня позже.
+BURSTS = ((16, 1), (35, 3), (52, 1), (73, 2), (90, 1), (109, 1), (126, 3), (138, 1))
+PROMO = 202
+
+
+def ads_burst(shop, day, first):
+    i = (day-first).days-(3 if shop == "Южный" else 0)
+    return any(b <= i < b+n for b, n in BURSTS)
+
+
+def ads_push(shop, day, first, sku):
+    """Рост скидки остальных товаров магазина через 10 дней после всплеска рекламы SKU 202."""
+    i = (day-first).days-(3 if shop == "Южный" else 0)
+    return 4. if sku != PROMO and any(b+10 <= i < b+15 for b, _ in BURSTS) else 0.
+
+
 def generate(db, today, days=154):
     rng = Random(19)
     rival = Random(23)
@@ -432,7 +449,7 @@ def generate(db, today, days=154):
                 key = (shop,str(sku)+"-"+day)
                 price = rng.randrange(7,15)*100
                 discount = 12 + (previous_price-700)*.025 + (4 if shop=="Южный" else 0) + rng.uniform(-.5,.5) + \
-                    wave(start+timedelta(days=i), sales) + curve(i)
+                    wave(start+timedelta(days=i), sales) + curve(i) + ads_push(shop, start+timedelta(days=i), first, sku)
                 previous_price = price
                 q = rng.randint(1,5)
                 db.execute("""INSERT INTO hist_posting(shop,posting_number,scheme,status,is_premium,is_ozon_bank)
@@ -454,11 +471,11 @@ def generate(db, today, days=154):
                 db.execute("""INSERT INTO mart_daily_sku(shop,sku,date_msk,stock_available,ads_expense,
                              color_index_eod,ozon_actions,content_rating,product_rating,product_reviews,
                              product_reviews_new,seller_price_eod,old_price_eod,min_price_eod,
-                             auto_action_enabled_eod,shop_review_avg) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                             auto_action_enabled_eod,shop_review_avg,revenue) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                            (shop,sku,day,150-i,rng.randint(0,200),"GREEN",i%2,60+(sku%4)*10,
                             None if i<5 else 4.2+(sku%5)/10,i//5,int(i%5==0 and i>0),
                             price,price*extra.choice([1.5,2,2.5]),price*.8,int(sku%2),
-                            trend(start+timedelta(days=i),first)))
+                            trend(start+timedelta(days=i),first),price*q))
                 for hour,share in ((9,rival.uniform(.85,1.1)),(21,rival.uniform(.85,1.1))):
                     db.execute("""INSERT INTO snap_price(shop,slot,snapshot_at,date_msk,sku,price,
                                   marketing_seller_price,idx_ozon_min_price,idx_external_min_price)
@@ -509,7 +526,8 @@ def cards(db, today, first, sales):
                 if i % 17 == 8:
                     actions = 1-actions
                 stock = stock-rng.randint(2, 6) if stock > 25 else 300
-                discount = 22+n*3+(3 if shop == "Южный" else 0)+wave(d, sales)-30*(idx_prev-1)+3*act_prev+rng.uniform(-.6, .6)
+                discount = 22+n*3+(3 if shop == "Южный" else 0)+wave(d, sales)-30*(idx_prev-1)+3*act_prev+rng.uniform(-.6, .6) + \
+                    ads_push(shop, d, first, sku)
                 q = rng.randint(2, 6)
                 key = (shop, str(sku)+"-"+day)
                 db.execute("""INSERT INTO hist_posting(shop,posting_number,scheme,status,is_premium,is_ozon_bank)
@@ -520,11 +538,12 @@ def cards(db, today, first, sales):
                 color = "GREEN" if idx < .97 else "YELLOW" if idx < 1.05 else "RED"
                 db.execute("""INSERT INTO mart_daily_sku(shop,sku,date_msk,stock_available,stock_clusters,ads_expense,
                              color_index_eod,idx_ozon_value_eod,ozon_actions,product_rating,product_reviews,product_reviews_new,
-                             seller_price_eod,old_price_eod,min_price_eod,shop_review_avg)
-                             VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-                           (shop, sku, day, stock, 6 if stock > 60 else 4, (300, 450, 200, 380)[i//23 % 4]+rng.randint(-20, 20), color, idx,
+                             seller_price_eod,old_price_eod,min_price_eod,shop_review_avg,revenue)
+                             VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                           (shop, sku, day, stock, 6 if stock > 60 else 4, (300, 450, 200, 380)[i//23 % 4]+rng.randint(-20, 20)+(2500 if sku == PROMO and ads_burst(shop, d, first) else 0),
+                            color, idx,
                             actions, round(4.5+.1*(i//40 % 3), 1), i//40, int(i % 40 == 20), price, price*1.6, price*.8,
-                            trend(d, first)))
+                            trend(d, first), price*q))
                 for hour in (9, 21):
                     db.execute("""INSERT INTO snap_price(shop,slot,snapshot_at,date_msk,sku,price,marketing_seller_price,
                                   idx_ozon_min_price,idx_external_min_price) VALUES(?,?,?,?,?,?,?,?,?)""",

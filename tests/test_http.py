@@ -24,7 +24,7 @@ class HttpTest(unittest.TestCase):
                     with urlopen(req,timeout=15) as response:
                         return response.read()
                 try:
-                    for path in ["/","/app.js","/style.css","/api/ping","/sw.js","/favicon.ico","/?mode=explain","/?mode=advice",
+                    for path in ["/","/app.js","/style.css","/api/ping","/sw.js","/favicon.ico","/?mode=explain","/?mode=advice","/?mode=ads",
                                  "/icons/icon-192.png","/icons/icon-512.png","/icons/maskable-512.png","/apple-touch-icon.png"]:
                         self.assertTrue(call(path),path)
                     manifest = json.loads(call("/manifest.webmanifest"))
@@ -80,5 +80,12 @@ class HttpTest(unittest.TestCase):
                     self.assertTrue(advice["products"])
                     self.assertTrue(all("recs" in p and "steps" in p for p in advice["products"]))
                     self.assertTrue(any(l.startswith("Что если: цена;") for l in lines))
+                    for part in ("Реклама: лаги;","Реклама: проверка;","Реклама: эпизод;","Реклама: по дням;","Реклама: товар;"):
+                        self.assertTrue(any(l.startswith(part) for l in lines),part)
+                    ads = json.loads(call("/api/ads",{"demo":True,"shop":shop,"skus":[sku]}))
+                    self.assertEqual([r["lag"] for r in ads["lag_table"]][:9],[1,2,3,5,7,9,10,11,14])
+                    self.assertEqual(ads["cards"][0]["sku"],sku)
+                    self.assertIn("verdict",ads["check"])
+                    self.assertEqual(ads["min_units"],1)
                 finally:
                     server.shutdown()

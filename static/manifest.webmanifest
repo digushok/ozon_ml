@@ -18,6 +18,7 @@
   "shortcuts": [
     {"name": "Что сделать", "url": "/?mode=advice", "icons": [{"src": "/icons/icon-192.png", "sizes": "192x192"}]},
     {"name": "Объяснение скидки", "url": "/?mode=explain", "icons": [{"src": "/icons/icon-192.png", "sizes": "192x192"}]},
+    {"name": "Реклама магазина", "url": "/?mode=ads", "icons": [{"src": "/icons/icon-192.png", "sizes": "192x192"}]},
     {"name": "Журнал запусков", "url": "/?tab=log", "icons": [{"src": "/icons/icon-192.png", "sizes": "192x192"}]}
   ]
 }
