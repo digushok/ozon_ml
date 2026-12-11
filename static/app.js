@@ -30,7 +30,7 @@ function report(d){
  $('result').innerHTML=(m.preliminary||demo||d.stale?'<div class="notice"><strong>Предварительно — решения не принимать</strong><br>'+(demo?'Демо на вымышленных заказах. ':'')+(d.stale?'Расчёт устарел. ':'')+'Дней с продажами — '+m.history+', нужно '+d.config.days+'. Выигрыш — '+fmt(m.gain)+'%, нужно '+d.config.gain+'%.</div>':'')+
  '<p>Модель показывает связи, а не причины. Расчёт от '+esc(d.last.started.slice(0,10))+'.</p>'+
  '<article class="picker"><div class="row"><select aria-label="Магазин" id="shop">'+shopOptions(d.catalog.map(i=>i.shop))+'</select><button id="pick" aria-expanded="false"></button>'+
- '<div class="switch" role="tablist"><button role="tab" data-mode="advice">Что сделать</button><button role="tab" data-mode="explain">Объяснение</button><button role="tab" data-mode="forecast">Прогноз</button><button role="tab" data-mode="ads">Реклама</button></div></div>'+
+ '<div class="switch" role="tablist"><button role="tab" data-mode="advice">Что сделать</button><button role="tab" data-mode="explain">Объяснение</button><button role="tab" data-mode="forecast">Прогноз</button><button role="tab" data-mode="ads">Реклама</button><button role="tab" data-mode="price">Цена → скидка</button></div></div>'+
  '<div id="panel" class="panel" hidden><input id="find" type="search" placeholder="Найти группу, SKU, артикул или название" aria-label="Поиск"><div id="list" class="list"></div><div class="row"><button id="clearSel">Сбросить выбор</button><button id="closeSel" class="primary">Готово</button></div></div>'+
  '<div id="chips" class="chips"></div></article>'+
  '<div id="forecastView"><div id="adsShort"></div><article><h2>Что важнее всего</h2><p><small id="scope"></small></p><div id="bars"></div></article><div id="details"></div>'+
@@ -40,7 +40,7 @@ function report(d){
  (m.no_lag!=null?'<p><small>Смещение модели '+signed(m.bias)+' п. п. Без «Скидки вчера» ошибка '+fmt(m.no_lag)+' п. п., без признаков уровня магазина — '+fmt(m.no_shop)+' п. п.'+(m.no_rating!=null?', без рейтинга магазина — '+fmt(m.no_rating)+' п. п.':'')+'</small></p>':'')+
  (m.mae_level!=null?'<p><small>Цель «скидка дня» — ошибка '+fmt(m.mae_level)+' п. п., цель «изменение за сутки» — '+fmt(m.mae_change)+' п. п. Цель меняется в настройках.</small></p>':'')+
  (d.segments?.length?'<details><summary>Точность по срезам</summary>'+table(['Срез','Штук','Модель','Как вчера','По дню партии','Смещение'],d.segments.map(g=>[esc(g.segment),fmt(g.units),fmt(g.mae),fmt(g.lag),fmt(g.curve),signed(g.bias)]))+'<small>Ошибка в п. п., меньше — лучше. Смещение: плюс — модель завышает скидку.</small></details>':'')+'<small>Меньше — лучше. Данные по дню партии есть для '+fmt(m.curve_coverage)+'% штук, за вчера — для '+fmt(m.lag_coverage)+'%. Для пропусков взята средняя скидка магазина за прошлые 28 дней, затем средняя по обучению.</small></article></div>'+
- '<div id="explainView" hidden></div><div id="adviceView" hidden></div><div id="adsView" hidden></div>'+
+ '<div id="explainView" hidden></div><div id="adviceView" hidden></div><div id="adsView" hidden></div><div id="priceView" hidden></div>'+
  '<article><details id="fillBox"><summary><b>Заполненность признаков</b> <small id="fillSum"></small></summary><p><small>По выбранным товарам (или по всему магазину), доля дней с продажами, где значение есть. Пустой или не меняющийся признак модель оценить не может — его нужно чинить в «Статистике Ozon».</small></p><div id="fill"></div></details></article>'
  if(!demo && d.last.top10){
   const run=d.last
@@ -136,8 +136,8 @@ function setupSelection(d){
 }
 function showMode(){
  const ui=view()
- if(!['advice','explain','forecast','ads'].includes(ui.mode))ui.mode='advice'
- $('forecastView').hidden=ui.mode!=='forecast';$('explainView').hidden=ui.mode!=='explain';$('adviceView').hidden=ui.mode!=='advice';$('adsView').hidden=ui.mode!=='ads'
+ if(!['advice','explain','forecast','ads','price'].includes(ui.mode))ui.mode='advice'
+ $('forecastView').hidden=ui.mode!=='forecast';$('explainView').hidden=ui.mode!=='explain';$('adviceView').hidden=ui.mode!=='advice';$('adsView').hidden=ui.mode!=='ads';$('priceView').hidden=ui.mode!=='price'
  document.querySelectorAll('.switch button').forEach(b=>{const on=b.dataset.mode===ui.mode;b.classList.toggle('on',on);b.setAttribute('aria-selected',on)})
 }
 const product=i=>[i.sku,i.offer_id,i.name].filter(Boolean).join(' · ')
@@ -201,6 +201,12 @@ async function refresh(){
    $('adviceView').innerHTML='<article><p>Считаю…</p></article>'
    const a=await api('advice',{demo,shop:ui.shop,groups:ui.groups,skus:ui.skus})
    if(mine===token)renderAdvice(a)
+   api('price',{demo,shop:ui.shop,groups:[],skus:[]}).then(p=>{if(mine===token)$('adviceView').insertAdjacentHTML('beforeend',priceLevers(p))}).catch(()=>{})
+  }
+  if(ui.mode==='price'){
+   $('priceView').innerHTML='<article><p>Считаю…</p></article>'
+   const p=await api('price',{demo,shop:ui.shop,groups:ui.groups,skus:ui.skus})
+   if(mine===token)renderPrice(p)
   }
  }catch(e){if(mine===token){$('scope').textContent=e.message;if(ui.mode!=='forecast')$(ui.mode+'View').innerHTML='<article><p>'+esc(e.message)+'</p></article>'}}
 }
@@ -506,7 +512,7 @@ appState()
 if('serviceWorker' in navigator&&isSecureContext)navigator.serviceWorker.register('/sw.js').catch(()=>{})
 // Быстрые действия ярлыка приложения: ?mode=advice|explain|forecast — режим, ?tab=log — журнал.
 {const q=new URLSearchParams(location.search)
- if(['advice','explain','forecast','ads'].includes(q.get('mode'))){Object.assign(view(),{mode:q.get('mode'),v09:1});remember()}
+ if(['advice','explain','forecast','ads','price'].includes(q.get('mode'))){Object.assign(view(),{mode:q.get('mode'),v09:1});remember()}
  if(q.get('tab'))document.querySelector('nav button[data-tab="'+q.get('tab')+'"]')?.click()
  if(q.size)history.replaceState(null,'','/')}
 
@@ -548,4 +554,57 @@ function drawProgress(){
  $('progress').setAttribute('aria-valuenow',Math.floor(shown))
  $('pTime').textContent=live.done?'Расчёт занял '+clock(elapsed):'Прошло '+clock(elapsed)+(left!=null?' · осталось ~'+clock(left)+(live.expected?'':' (оценка по ходу, прошлого расчёта нет)'):' · оцениваю время')
  if(hideAt&&now>hideAt){clearInterval(anim);anim=null;live=null;shown=0;$('progress').hidden=true}
+}
+
+// Режим «Цена → скидка» (0.12.0): что стало со скидкой, оплатой и заказами после прошлых смен цены.
+const share=v=>v==null?'—':Math.round(100*v)+'%'
+const hrs=v=>v==null?'—':(Math.round(v*10)/10).toLocaleString('ru')+' ч'
+function priceLevers(r){
+ return '<article><h2>Как увеличить скидку</h2><p><small>Действие не ставится выше только из-за роста процента скидки: смотрите, сколько платит покупатель и что с заказами. Себестоимость неизвестна — рост прибыли не обещается.</small></p>'+
+  table(['Действие','Что это','1. Связь со скидкой','2. Оплата и заказы','3. Затраты продавца','4. Срок эффекта','5. Эпизоды и проверка'],
+   (r.levers||[]).map(l=>['<b>'+esc(l.title)+'</b>','<span class="tag">'+esc(l.kind)+'</span>',esc(l.link),esc(l.buyer),esc(l.cost),esc(l.timing),esc(l.episodes)]))+'</article>'
+}
+function scenarioCard(sc){
+ const head='<h2>Товар '+esc((sc.events?.[0]?.name)||sc.sku)+'</h2><p>Сейчас: цена продавца <b>'+rub(sc.price)+'</b>, покупатель платит <b>'+rub(sc.buyer)+'</b> (медиана за 7 дней), скидка <b>'+pp(sc.discount)+'%</b>.'+(sc.note?'<br><small>'+esc(sc.note)+'</small>':'')+'</p>'
+ const cases=sc.cases.map(c=>{
+  const name='Цена '+(c.size>0?'+':'−')+Math.abs(c.size)+'% → '+rub(c.scenario_price)
+  if(!c.episodes)return '<h3>'+name+'</h3><p>'+esc(c.status)+'</p>'
+  const ck=c.check||{}
+  return '<h3>'+name+(c.status?' <span class="tag">'+esc(c.status)+'</span>':'')+'</h3>'+
+   '<p>Ожидаемое изменение скидки: <b>'+pps(c.pp)+' п. п.</b> (прошлые эпизоды: '+pps(c.pp_min)+' … '+pps(c.pp_max)+'). Покупатель заплатит около <b>'+rub(c.buyer_after)+'</b> ('+(c.buyer_change>0?'+':'')+rub(c.buyer_change)+'). '+
+   (c.share!=null?'Поглощено ростом скидки — '+share(c.share)+' ожидаемого изменения оплаты. ':'')+'Заказы за сутки: '+(c.orders_pct==null?'—':pps(c.orders_pct)+'%')+'.<br><small>Независимых эпизодов: '+c.episodes+' (ступеней '+c.steps+(c.unmeasured?', не измерено '+c.unmeasured:'')+(c.sales?', в распродажи '+c.sales:'')+'). '+
+   (ck.status?esc(ck.status):'Проверка на '+ck.n+' отложенных эпизодах: ошибка '+fmt(ck.mae)+' п. п., у «скидка не изменится» — '+fmt(ck.mae_naive)+' п. п.'+(ck.mae>=ck.mae_naive?' <b>Не лучше «скидка не изменится» — надёжного ответа на этот сценарий пока нет.</b>':''))+'</small></p>'+
+   (c.examples?.length?'<p><small>Ближайшие реальные примеры:</small></p>'+table(['День','Цена','Оплата','Скидка, п. п.','Поглощено','Итог','Заказы'],c.examples.map(e=>[dm(e.day)+(e.sale?' <span class="tag">распродажа</span>':''),rub(e.p0)+' → '+rub(e.p1)+' ('+pps(e.step)+'%)',rub(e.b0)+' → '+rub(e.b1),pps(e.pp),rub(e.absorbed)+' · '+share(e.share),esc(e.case),e.orders_pct==null?'—':pps(e.orders_pct)+'%'])):'')
+ }).join('')
+ const cmp=x=>x.cells?x.higher+' из '+x.cells+', медиана '+pps(x.median)+' п. п.':'нет сопоставлений'
+ return '<article>'+head+cases+'<p><small>При прочих равных у этого товара: карта Ozon — '+cmp(sc.card_cmp)+'; рассрочка (метка заказа) — '+cmp(sc.inst_cmp)+'.</small></p>'+eventsTable(sc.events||[],r_hold)+'</article>'
+}
+let r_hold=1
+function eventsTable(evs,hold){
+ if(!evs.length)return '<p>Смен цены от 3% не было.</p>'
+ return '<details><summary><b>Все смены цены: '+evs.length+'</b></summary>'+
+  table(['Когда (первая продажа по новой цене)','Цена продавца','Оплата, медиана (средняя)','Скидка до → после','Δ, п. п.','При прежней скидке','Поглощено','Итог','Заказы с отменами, шт./сутки','Через 1 / 2–3 / 4–7 сут.','Карта Ozon и стандарт.','Пометки'],
+   evs.slice().reverse().map(e=>[esc(e.t)+(e.cabinet?'<br><small>в кабинете '+esc(e.cabinet)+'</small>':'')+'<br><small>эпизод '+e.episode+'</small>',
+    rub(e.p0)+' → '+rub(e.p1)+'<br><small>'+pps(e.step)+'%</small>',
+    e.ok?rub(e.b0)+' → '+rub(e.b1)+'<br><small>('+rub(e.b0_mean)+' → '+rub(e.b1_mean)+')</small>':'<small>'+esc(e.why)+'</small>',
+    e.ok?pp(e.d0)+'% → '+pp(e.d1)+'%<br><small>по суммам '+pp(e.d0_sums)+' → '+pp(e.d1_sums)+'; среднее % по шт. '+pp(e.d0_mean_pct)+' → '+pp(e.d1_mean_pct)+'</small>':'—',
+    e.ok?'<b>'+pps(e.pp)+'</b>':'—',
+    e.ok?rub(e.b_expected):'—',
+    e.ok?rub(e.absorbed)+'<br><small>'+(e.share==null?'доля не считается: мал знаменатель':share(e.share))+'</small>':'—',
+    e.ok?esc(e.case_text)+'<br><small>покупатель '+(e.buyer_change>0?'+':'')+rub(e.buyer_change)+' ('+pps(e.buyer_pct)+'%)</small>':'—',
+    fmt(e.orders_day_before??0)+' → '+fmt(e.orders_day_after??0)+'<br><small>отмен '+fmt(e.cancel_before)+' / '+fmt(e.cancel_after)+'; окно '+hrs(e.hours_before)+' / '+hrs(e.hours_after)+'</small>',
+    (e.stages||[]).map(s=>s.status?'—':pps(s.pp)+(s.lines?'<small> ('+s.lines+')</small>':'')).join(' / '),
+    e.mix?share(e.mix.bank_before)+' → '+share(e.mix.bank_after)+'<br><small>при прежних долях '+pps(e.mix.pp_standardized)+' п. п.</small>':'—',
+    esc([e.incomplete?'неполные сутки':'',e.sale?'распродажа':'',e.skip?'искажённый интервал':'',e.no_stock?'нет остатка':'',e.lines_before<3||e.lines_after<3?'мало позиций':''].filter(Boolean).join(', ')||'—')]))+'</details>'
+}
+function renderPrice(r){
+ r_hold=r.hold
+ const s=r.summary||{},c=s.cards||{}
+ const sum=x=>x.ups?'Повышений цены от 5%: <b>'+x.ups+'</b> ('+x.skus+' SKU). Скидка выросла — '+x.rose+' (покупатель всё равно платил больше — '+x.rose_paid_more+', меньше — '+x.rose_paid_less+'), снизилась — '+x.fell+'. Медианная доля поглощения — '+share(x.share_median)+'.':'Измеримых повышений цены от 5% нет.'
+ $('priceView').innerHTML='<article><h2>Что было со скидкой после смены цены</h2>'+
+  '<p>Постоянные карточки: '+sum(c)+'<br>Партии: '+sum(s.batches||{})+'</p>'+
+  '<p><small>Частота по магазину — не про конкретный товар. Окно — позиции FBO с точной старой и новой ценой, до '+r.window_h+' ч с каждой стороны, обрезается соседней сменой цены; минимум '+r.min_lines+' позиции с известной оплатой с каждой стороны. Оплата — медиана по штукам (средняя для контроля). Скидка D = 1 − оплата/цена. «При прежней скидке» = новая цена × старая оплата / старая цена; поглощено = это минус фактическая оплата; доля — от ожидаемого изменения оплаты, а не от изменения цены продавца. «Оплата практически сохранилась» — в пределах ±'+fmt(r.hold)+'% (Настройки), точные числа сохраняются. Повышения одного товара не дальше '+r.episode_days+' дней — один эпизод.</small></p>'+
+  '<p><small>При прочих равных по магазину: с картой Ozon скидка выше в '+r.card_cmp.higher+' из '+r.card_cmp.cells+' сопоставлений (SKU, день, цена, Premium), медиана '+pps(r.card_cmp.median)+' п. п.; рассрочка (метка заказа) — '+r.inst_cmp.higher+' из '+r.inst_cmp.cells+(r.inst_seen?'':' — меток рассрочки в заказах нет')+'.</small></p></article>'+
+  (r.skus.length?r.skus.map(scenarioCard).join(''):'<article><p>Выберите товар выше — появится сценарий «цена ±5%» с примерами и проверкой.</p>'+eventsTable(r.events||[],r.hold)+'</article>')+
+  priceLevers(r)
 }

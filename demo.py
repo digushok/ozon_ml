@@ -529,12 +529,22 @@ def cards(db, today, first, sales):
                 discount = 22+n*3+(3 if shop == "Южный" else 0)+wave(d, sales)-30*(idx_prev-1)+3*act_prev+rng.uniform(-.6, .6) + \
                     ads_push(shop, d, first, sku)
                 q = rng.randint(2, 6)
-                key = (shop, str(sku)+"-"+day)
-                db.execute("""INSERT INTO hist_posting(shop,posting_number,scheme,status,is_premium,is_ozon_bank)
-                              VALUES(?,?,'FBO','delivered',?,?)""", (*key, i % 2, i % 3 == 0))
-                db.execute("""INSERT INTO hist_posting_item(shop,posting_number,order_number,scheme,status,sku,
-                              date_msk,quantity,price,customer_price,actions) VALUES(?,?,?,'FBO','delivered',?,?,?,?,?,'[]')""",
-                           (*key, key[1], sku, day, q, price, price*(1-discount/100)))
+                # По штуке на заказ со временем (с 0.12.0): покупатели с картой Ozon платят меньше (+1,7 п. п.
+                # к скидке), без карты — больше; средняя скидка дня прежняя. Каждый пятый — «Ozon Рассрочка».
+                banks = [(j+i) % 2 for j in range(q)]
+                mean_bank = sum(banks)/q
+                for j in range(q):
+                    key = (shop, str(sku)+"-"+day+("" if j == 0 else "-"+str(j)))
+                    extra_pp = 3.4*(banks[j]-mean_bank)
+                    db.execute("""INSERT INTO hist_posting(shop,posting_number,scheme,status,is_premium,is_ozon_bank,
+                                  payment_type) VALUES(?,?,'FBO','delivered',?,?,?)""",
+                               (*key, i % 2, banks[j], "Ozon Рассрочка" if (i+j) % 5 == 0 else
+                                "Карта Ozon Банка" if banks[j] else "Картой онлайн"))
+                    db.execute("""INSERT INTO hist_posting_item(shop,posting_number,order_number,scheme,status,sku,
+                                  date_msk,created_at,quantity,price,customer_price,actions)
+                                  VALUES(?,?,?,'FBO','delivered',?,?,?,1,?,?,'[]')""",
+                               (*key, key[1], sku, day, day+"T%02d:%02d:00Z" % (5+j*3, 7*j % 60), price,
+                                price*(1-(discount+extra_pp)/100)))
                 color = "GREEN" if idx < .97 else "YELLOW" if idx < 1.05 else "RED"
                 db.execute("""INSERT INTO mart_daily_sku(shop,sku,date_msk,stock_available,stock_clusters,ads_expense,
                              color_index_eod,idx_ozon_value_eod,ozon_actions,product_rating,product_reviews,product_reviews_new,

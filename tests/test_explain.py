@@ -39,6 +39,19 @@ class ExplainTest(unittest.TestCase):
         cls.patch.stop()
         cls.tmp.cleanup()
 
+    def test_price_reaction_saved_and_in_report(self):
+        import reprice
+        with app.local() as db:
+            r = reprice.load(db, 1, "Северный", ["201"])
+            self.assertTrue(r["events"])
+            self.assertEqual(r["skus"][0]["sku"], "201")
+            self.assertEqual(r["levers"][1]["key"], "ads")
+            text = details.report(db, 1, "Северный", [], ["201"], [], {}, title="t")
+        self.assertIn("Цена → скидка: смены", text)
+        self.assertIn("Цена → скидка: сценарий", text)
+        self.assertIn("Как увеличить скидку", text)
+
+
     def test_sale_days(self):
         days = features.sale_days("11.11, чёрная пятница, 28.12–02.01, 01.06.2027", [2026])
         self.assertIn(datetime.date(2026, 11, 11), days)
