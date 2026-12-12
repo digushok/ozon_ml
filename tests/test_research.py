@@ -75,3 +75,28 @@ class StudyTests(unittest.TestCase):
         rs.controls(db,{"s":self.a},date(2026,5,2))
         self.assertEqual(self.a.events["bid","3"],{self.d})
         self.assertEqual(self.a.cost["3",self.d],2.5)
+
+    def test_snapshots_are_ordered_by_slot(self):
+        db = sqlite3.connect(":memory:")
+        self.addCleanup(db.close)
+        db.executescript("""
+        CREATE TABLE snap_ad_control(shop,date_msk,slot,campaign_id,sku,bid,payment);
+        INSERT INTO snap_ad_control VALUES ('s','2026-04-01','12',1,4,20,'CPC'),
+                                          ('s','2026-04-01','09',1,4,10,'CPC');
+        """)
+        rs.controls(db,{"s":self.a},date(2026,5,2))
+        self.assertEqual(self.a.events["bid","4"],{self.d})
+        self.assertFalse(self.a.events["lower","4"])
+
+    def test_slow_rise_and_shop_comparison(self):
+        a = self.a
+        for k in a.grp:
+            for i in range(1,8):
+                a.data[k][self.d+i]["disc"] = 45+i
+        a.add("on",None,self.d)
+        a.spans["on",""].update(a.shopdays)
+        report = rs.measure(a,[lambda d,t: 2])
+        row = next(z for z in report["samples"] if z[:5]==["on","",self.d,7,"shop"])
+        self.assertEqual(row[5:8],[7,5,2])
+        backward = next(z for z in report["reverse"] if z[:3]==["on","",7])
+        self.assertEqual(backward[5],1)

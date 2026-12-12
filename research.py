@@ -82,7 +82,8 @@ def rows(src, table, fields, until, col="date_msk"):
         return
     names = ["shop", col] + fields.split()
     sql = ",".join('"' + k + '"' if k in have else "NULL" for k in names)
-    for row in src.execute(f"SELECT {sql} FROM {table} WHERE {col}<? ORDER BY {col}", (str(until),)):
+    order = col + (",slot" if "slot" in have else "")
+    for row in src.execute(f"SELECT {sql} FROM {table} WHERE {col}<? ORDER BY {order}", (str(until),)):
         d = day(row[1])
         if d:
             yield (str(row[0]), d, *row[2:])
@@ -118,6 +119,7 @@ class Study:
         self.shopdays = defaultdict(dict)
         self.spans = defaultdict(set)
         self.missing = defaultdict(set)
+        self.complete = defaultdict(set)
 
     def add(self, key, sku, d):
         if key in LABEL and d < self.end:
@@ -302,8 +304,10 @@ def inputs(src, x, today, cfg, cards, titles):
                 shops[s].spans["supply",k].add(d)
         if s in shops and kind in SOURCE:
             if status not in ("data","empty"):
-                shops[s].missing[kind].add(d)
+                if d not in shops[s].complete[kind]:
+                    shops[s].missing[kind].add(d)
             else:
+                shops[s].complete[kind].add(d)
                 shops[s].missing[kind].discard(d)
             shops[s].access[kind] = [iso(d), STATUS.get(status,status)]
     # Доля фактических возвратов за день к заказам за предыдущую неделю.
@@ -311,14 +315,12 @@ def inputs(src, x, today, cfg, cards, titles):
     for s,d,k,qty,scheme,typ in rows(src,"hist_return","sku quantity schema type",today,"return_date_msk"):
         if s in shops and str(scheme).upper()=="FBO" and typ in ("ClientReturn","PartialReturn","FullReturn"):
             counts[s,str(k),d] += num(qty) or 0
-    for s,d,kind,status in rows(src,"source_observation","collector status",today):
-        if s not in shops or kind != "returns" or status not in ("data","empty"):
-            continue
-        a = shops[s]
-        for k,series in a.data.items():
-            prev = [series.get(i,{}).get("orders") for i in range(d-7,d)]
-            if None not in prev and sum(prev)>0:
-                a.observe(k,d,{"returns":counts[s,k,d]/sum(prev)})
+    for s,a in shops.items():
+        for d in a.complete["returns"]:
+            for k,series in a.data.items():
+                prev = [series.get(i,{}).get("orders") for i in range(d-7,d)]
+                if None not in prev and sum(prev)>0 and all(a.valid(k,i) for i in range(d-7,d)):
+                    a.observe(k,d,{"returns":counts[s,k,d]/sum(prev)})
     controls(src, shops, today)
     for a in shops.values():
         for k in a.batch:
@@ -389,7 +391,8 @@ def controls(src, shops, today):
                 a.cost[u,d] = hi
             if typ=="experiment" and ctrl:
                 a.controls[u,d] = str(ctrl)
-            if typ=="ad_bid" and (s,u,d) in seen:
+            if typ=="ad_bid" and ((s,u,d) in seen or
+                                   (d in a.complete["ad_control"] and d-1 in a.complete["ad_control"])):
                 continue
             if typ=="ad_bid" and "Продвижение" in str(title):
                 action = "on" if hi else "off"
