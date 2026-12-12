@@ -27,10 +27,10 @@ const options=(xs,title)=>[...new Set(xs)].map(x=>'<option value="'+esc(x)+'">'+
 function report(d){
  if(!d.last){$('result').innerHTML='<article><h2>Первый расчёт</h2>Нажмите «Обучить сейчас» или «Демо», чтобы посмотреть пример на вымышленных заказах.</article>';return}
  const m=d.metrics
- $('result').innerHTML=(m.preliminary||demo||d.stale?'<div class="notice"><strong>Предварительно — решения не принимать</strong><br>'+(demo?'Демо на вымышленных заказах. ':'')+(d.stale?'Расчёт устарел. ':'')+'Дней с продажами — '+m.history+', нужно '+d.config.days+'. Выигрыш — '+fmt(m.gain)+'%, нужно '+d.config.gain+'%.</div>':'')+
+ $('result').innerHTML=(m.preliminary||demo||d.stale?'<div class="notice"><strong>Проверка прогноза · предварительно</strong><br>'+(demo?'Демо на вымышленных заказах. ':'')+(d.stale?'Расчёт устарел. ':'')+'Дней с продажами — '+m.history+', нужно '+d.config.days+'. Выигрыш — '+fmt(m.gain)+'%, нужно '+d.config.gain+'%.</div>':'')+
  '<p>Модель показывает связи, а не причины. Расчёт от '+esc(d.last.started.slice(0,10))+'.</p>'+
  '<article class="picker"><div class="row"><select aria-label="Магазин" id="shop">'+shopOptions(d.catalog.map(i=>i.shop))+'</select><button id="pick" aria-expanded="false"></button>'+
- '<div class="switch" role="tablist"><button role="tab" data-mode="advice">Что сделать</button><button role="tab" data-mode="explain">Объяснение</button><button role="tab" data-mode="forecast">Прогноз</button><button role="tab" data-mode="ads">Реклама</button><button role="tab" data-mode="price">Цена → скидка</button></div></div>'+
+ '<div class="switch" role="tablist"><button role="tab" data-mode="research">Исследование</button><button role="tab" data-mode="advice">Что сделать</button><button role="tab" data-mode="explain">Объяснение</button><button role="tab" data-mode="forecast">Прогноз</button><button role="tab" data-mode="ads">Реклама</button><button role="tab" data-mode="price">Цена → скидка</button></div></div>'+
  '<div id="panel" class="panel" hidden><input id="find" type="search" placeholder="Найти группу, SKU, артикул или название" aria-label="Поиск"><div id="list" class="list"></div><div class="row"><button id="clearSel">Сбросить выбор</button><button id="closeSel" class="primary">Готово</button></div></div>'+
  '<div id="chips" class="chips"></div></article>'+
  '<div id="forecastView"><div id="adsShort"></div><article><h2>Что важнее всего</h2><p><small id="scope"></small></p><div id="bars"></div></article><div id="details"></div>'+
@@ -40,7 +40,7 @@ function report(d){
  (m.no_lag!=null?'<p><small>Смещение модели '+signed(m.bias)+' п. п. Без «Скидки вчера» ошибка '+fmt(m.no_lag)+' п. п., без признаков уровня магазина — '+fmt(m.no_shop)+' п. п.'+(m.no_rating!=null?', без рейтинга магазина — '+fmt(m.no_rating)+' п. п.':'')+'</small></p>':'')+
  (m.mae_level!=null?'<p><small>Цель «скидка дня» — ошибка '+fmt(m.mae_level)+' п. п., цель «изменение за сутки» — '+fmt(m.mae_change)+' п. п. Цель меняется в настройках.</small></p>':'')+
  (d.segments?.length?'<details><summary>Точность по срезам</summary>'+table(['Срез','Штук','Модель','Как вчера','По дню партии','Смещение'],d.segments.map(g=>[esc(g.segment),fmt(g.units),fmt(g.mae),fmt(g.lag),fmt(g.curve),signed(g.bias)]))+'<small>Ошибка в п. п., меньше — лучше. Смещение: плюс — модель завышает скидку.</small></details>':'')+'<small>Меньше — лучше. Данные по дню партии есть для '+fmt(m.curve_coverage)+'% штук, за вчера — для '+fmt(m.lag_coverage)+'%. Для пропусков взята средняя скидка магазина за прошлые 28 дней, затем средняя по обучению.</small></article></div>'+
- '<div id="explainView" hidden></div><div id="adviceView" hidden></div><div id="adsView" hidden></div><div id="priceView" hidden></div>'+
+ '<div id="researchView" hidden></div><div id="explainView" hidden></div><div id="adviceView" hidden></div><div id="adsView" hidden></div><div id="priceView" hidden></div>'+
  '<article><details id="fillBox"><summary><b>Заполненность признаков</b> <small id="fillSum"></small></summary><p><small>По выбранным товарам (или по всему магазину), доля дней с продажами, где значение есть. Пустой или не меняющийся признак модель оценить не может — его нужно чинить в «Статистике Ozon».</small></p><div id="fill"></div></details></article>'
  if(!demo && d.last.top10){
   const run=d.last
@@ -101,7 +101,7 @@ load()
 const signed=v=>(v>0?'+':'')+fmt(v)
 // Выбор групп и товаров хранится в браузере отдельно для демо и своих данных.
 const store=JSON.parse(localStorage.getItem('ozonml-ui')||'{}')
-const fresh=()=>({groups:[],skus:[],feature:null,sku:null,report:null,mode:'advice',window:3,focus:'',v09:1,batches:false})
+const fresh=()=>({groups:[],skus:[],feature:null,sku:null,report:null,mode:'research',window:3,focus:'',v09:1,batches:false})
 // Недостающие поля сохранённого выбора (из старых версий) берутся по умолчанию.
 const view=()=>{const k=demo?'demo':'real',v=store[k]??=fresh();for(const[f,d]of Object.entries(fresh()))if(!(f in v))v[f]=f==='v09'?0:d;return v}
 const remember=()=>localStorage.setItem('ozonml-ui',JSON.stringify(store))
@@ -109,7 +109,7 @@ let token=0,pending,current=null,drawChange=()=>{}
 function setupSelection(d){
  const ui=view()
  // С 0.9.0 главный экран — «Что сделать».
- if(!ui.v09){ui.mode='advice';ui.v09=1;remember()}
+ if(!ui.v09){ui.mode='research';ui.v09=1;remember()}
  const shops=[...new Set(d.catalog.map(i=>i.shop))]
  if(!shops.length){$('bars').textContent='Нет строк проверки. Обучите модель заново.';return}
  if(!shops.includes(ui.shop))Object.assign(ui,{shop:shops[0],groups:[],skus:[]})
@@ -136,7 +136,8 @@ function setupSelection(d){
 }
 function showMode(){
  const ui=view()
- if(!['advice','explain','forecast','ads','price'].includes(ui.mode))ui.mode='advice'
+ if(!['research','advice','explain','forecast','ads','price'].includes(ui.mode))ui.mode='advice'
+ $('researchView').hidden=ui.mode!=='research'
  $('forecastView').hidden=ui.mode!=='forecast';$('explainView').hidden=ui.mode!=='explain';$('adviceView').hidden=ui.mode!=='advice';$('adsView').hidden=ui.mode!=='ads';$('priceView').hidden=ui.mode!=='price'
  document.querySelectorAll('.switch button').forEach(b=>{const on=b.dataset.mode===ui.mode;b.classList.toggle('on',on);b.setAttribute('aria-selected',on)})
 }
@@ -171,6 +172,14 @@ async function refresh(){
  const ui=view(),mine=++token
  $('scope').textContent='Считаю…'
  try{
+  if(ui.mode==='research'){
+   $('fillBox').parentElement.hidden=true
+   $('researchView').innerHTML='<article>Загружаю исследование…</article>'
+   const report=await api('research',{demo,shop:ui.shop,groups:ui.groups,skus:ui.skus})
+   if(mine===token)renderStudy(report)
+   return
+  }
+  $('fillBox').parentElement.hidden=false
   const r=await api('explore',{demo,shop:ui.shop,groups:ui.groups,skus:ui.skus,feature:ui.feature})
   if(mine!==token)return
   current=r
@@ -545,7 +554,7 @@ appState()
 if('serviceWorker' in navigator&&isSecureContext)navigator.serviceWorker.register('/sw.js').catch(()=>{})
 // Быстрые действия ярлыка приложения: ?mode=advice|explain|forecast — режим, ?tab=log — журнал.
 {const q=new URLSearchParams(location.search)
- if(['advice','explain','forecast','ads','price'].includes(q.get('mode'))){Object.assign(view(),{mode:q.get('mode'),v09:1});remember()}
+ if(['research','advice','explain','forecast','ads','price'].includes(q.get('mode'))){Object.assign(view(),{mode:q.get('mode'),v09:1});remember()}
  if(q.get('tab'))document.querySelector('nav button[data-tab="'+q.get('tab')+'"]')?.click()
  if(q.size)history.replaceState(null,'','/')}
 
@@ -639,4 +648,60 @@ function renderPrice(r){
   '<p><small>При прочих равных по магазину: с картой Ozon скидка выше в '+r.card_cmp.higher+' из '+r.card_cmp.cells+' сопоставлений (SKU, день, цена, Premium), медиана '+pps(r.card_cmp.median)+' п. п.; рассрочка (метка заказа) — '+r.inst_cmp.higher+' из '+r.inst_cmp.cells+(r.inst_seen?'':' — меток рассрочки в заказах нет')+'.</small></p></article>'+
   (r.skus.length?r.skus.map(scenarioCard).join(''):'<article><p>Выберите товар выше — появится сценарий «цена ±5%» с примерами и проверкой.</p>'+eventsTable(r.events||[],r.hold)+'</article>')+
   priceLevers(r)
+}
+
+function renderStudy(r){
+ const box=$('researchView')
+ if(r.empty){box.innerHTML='<article>Для этого магазина ещё нет исследования. Оно появится после следующего расчёта.</article>';return}
+ const scopes={sku:'Сам товар',group:'Другие товары группы',rest:'Остальной магазин',shop:'Весь магазин'}
+ const namesOfSources={color_index_eod:'Индекс',stock_available:'Остатки',action_days:'Дни в акции',ads_expense:'Реклама',product_rating:'Отзывы',fin_points:'Баллы за скидки'}
+ const options=(map)=>Object.entries(map).map(([k,v])=>'<option value="'+esc(k)+'">'+esc(v)+'</option>').join('')
+ const sign=v=>v==null?'—':signed(v)
+ const rate=(n,d)=>d?fmt(n*100/d)+'% ('+n+'/'+d+')':'—'
+ const ordered=Object.keys(r.labels).sort((a,b)=>(!!r.events[b]-!!r.events[a])||(r.actions.includes(b)-r.actions.includes(a)))
+ const list=ordered.map(k=>'<option value="'+esc(k)+'">'+esc(r.labels[k])+' · '+(r.events[k]||0)+'</option>').join('')
+ box.innerHTML='<article><h2>От чего растёт скидка · '+esc(r.name)+'</h2>'+
+ '<p>Сравнение с тремя днями до события. Скидка в процентных пунктах. Плюс в «Платит» означает, что покупателю стало дороже.</p>'+
+ '<div class="row"><label>Что изменилось <select id="studyKey"><option value="">Все изменения</option>'+list+'</select></label>'+
+ '<label>Где смотрим <select id="studyScope">'+options(scopes)+'</select></label>'+
+ '<label>Через <select id="studyLag"><option value="">Все сроки</option>'+r.lags.map(n=>'<option value="'+n+'">'+(n?n+' дн.':'тот же день')+'</option>').join('')+'</select></label></div>'+
+ '<p><small>Выбор товаров ограничивает источник действия. События всего магазина остаются общими. Действия продавца и изменения показателей показаны отдельно.</small></p>'+
+ '<div id="studyRows"></div></article><article><h2>Что было перед ростом</h2><div id="studyBack"></div></article>'+
+ '<article><details><summary>Данные и пропуски</summary>'+table(['Источник','Последний день','Статус'],r.coverage.map(z=>z.map(esc)))+
+ table(['В расчёте','Первые данные','Дней с данными'],Object.entries(namesOfSources).map(([k,v])=>[v,...(r.sources[k]||['—',0])]))+
+ '<p>Цена без заказов зависит от доступа к Premium Pro. В расчёт скидки идут только заказы FBO с известной оплатой. Ставка и расход различаются. Подключение рассрочки и её стоимость вносятся через «События» в Статистике.</p></details>'+
+ '<details><summary>Как читать результаты</summary><p>До события берём медиану за 3 дня, минимум 2 дня с оплатой от 3 шт. После — конкретный день. Повторы в пределах 3 дней объединяем. Несколько товаров за одну дату считаются один раз. День 0 может содержать продажи до действия.</p>'+
+ '<p>«Факт» — изменение скидки. «С поправкой» — с учётом долей карты Ozon и Premium до события (совпало от 70% суммы до изменения), за вычетом движения других групп магазина или указанного контрольного товара. Для партий сначала вычитаем обычную скидку на таком же дне жизни по двум и более другим партиям той же линейки. Для расходов магазина в «Остальном магазине» берём товары вне группы с наибольшим ростом расхода, если их собственная реклама изменилась максимум на 20% от медианы прошлой недели. Для всего магазина и остальных групп сравнение идёт со вторым магазином, минимум 3 постоянных товара. Прочерк означает нехватку данных. Без поправки видны и смешанные случаи.</p>'+
+ '<p>«Повторяется» — минимум 12 дат с поправкой за два или более месяца, совпадение направления от 70%, медиана в каждой половине истории от 0,3 п. п. Это наблюдение. Много проверок повышает шанс случайных совпадений. Перед изменением цен или бюджета нужен отдельный опыт.</p>'+
+ '<p>Рост расходов и ДРР за 7, 14 и 28 дней — минимум на 20% к предыдущему такому же периоду. Пороги ДРР проверяются по суммам за неделю. Конверсия, доставка, отмены и возвраты сравниваются с предыдущей неделей (изменение от 20%, минимум 5 дней). Возвраты — число возвратов дня к заказам за прошлые 7 дней. Доставка — от заказа до даты доставки по завершённым отправлениям.</p><p>Заказы включают отмены. Деньги в рублях, расходы на рекламу и прибыль за день. Для всего магазина расход суммарный, остальные показатели — медианы по товарам. Прибыль по датам начисления, без гарантии привязки к дню заказа. Пропуск не равен нулю.</p></details></article>'
+ const draw=()=>{
+  const key=$('studyKey').value,scope=$('studyScope').value,lag=$('studyLag').value
+  const pick=(k,n)=>(!key||key===k)&&(!lag||n===Number(lag))
+  const lines=r.rows.filter(a=>pick(a.key,a.lag)&&a.scope===scope).sort((a,b)=>a.key===b.key?a.lag-b.lag:b.n-a.n||a.key.localeCompare(b.key))
+  const rowsFor=act=>{
+   const group=lines.filter(a=>r.actions.includes(a.key)===act)
+   if(!group.length)return ''
+   return '<h3>'+(act?'Действия и поставки':'Изменения показателей')+'</h3>'+table(
+    ['Событие','День','Факт','С поправкой','Рост / сравнений','Дат','Платит, ₽','Заказы, шт.','Реклама, ₽','Прибыль, ₽','Вывод'],
+    group.map(a=>['<button class="studyLink" data-i="'+r.rows.indexOf(a)+'">'+esc(r.labels[a.key])+'</button>',a.lag,sign(a.raw),'<b>'+sign(a.effect)+'</b>',a.positive+' / '+a.n,a.total,sign(a.paid),sign(a.orders),sign(a.spend),sign(a.profit),esc(a.status)]))
+  }
+  $('studyRows').innerHTML=(lines.length?'<small>Нажмите на событие, чтобы увидеть даты. Рост считается по дням с поправкой.</small>':'<p>Нет подходящих сравнений. Проверьте срок, область и данные ниже.</p>')+'<div id="studyDates"></div>'+rowsFor(true)+rowsFor(false)
+  $('studyRows').querySelectorAll('.studyLink').forEach(btn=>btn.onclick=()=>{
+   const a=r.rows[+btn.dataset.i],dest=$('studyDates')
+   dest.innerHTML='<h3>'+esc(r.labels[a.key])+' · день '+a.lag+'</h3><p>Смешанных дат '+a.mixed+' из '+a.total+'. Последние даты'+(a.cost==null?'':'. Стоимость рассрочки '+fmt(a.cost)+'%')+'</p>'+
+    table(['Дата действия','Факт','С поправкой','Фон','Платит, ₽','Заказы','Реклама, ₽','Прибыль, ₽','Смешано'],a.dates.map(z=>[esc(z[0]),...z.slice(1,8).map(sign),z[8]?'Да':'Нет']))
+   dest.scrollIntoView({block:'center'})
+  })
+  const rev=r.reverse.filter(z=>pick(z[0],z[1])&&(z[3]||z[5]||z[7]))
+  $('studyBack').innerHTML='<p>Как часто событие встречалось до скачка за сутки (от 3 п. п.), постепенного роста за неделю (от 3 п. п. без скачка) и в остальные дни. Здесь смотрим сам товар или весь магазин для общих событий, независимо от выбора «Где смотрим». Доли по дням, без поправки. Малые числа ненадёжны.</p>'+
+    (rev.length?table(['Событие','Дней до','Скачок','Постепенно','Остальные дни'],rev.map(([k,l,a,b,c,d,e,f])=>[esc(r.labels[k]),l,rate(a,b),rate(c,d),rate(e,f)])):'Нет полной недели данных для сравнения.')
+ }
+ $('studyKey').onchange=()=>{
+  const key=$('studyKey').value
+  if(key&&!r.rows.some(a=>a.key===key&&a.scope===$('studyScope').value))$('studyScope').value=r.rows.find(a=>a.key===key)?.scope||'sku'
+  draw()
+ }
+ $('studyScope').onchange=$('studyLag').onchange=draw
+ if(!r.rows.some(a=>a.scope==='sku')&&r.rows.some(a=>a.scope==='shop'))$('studyScope').value='shop'
+ draw()
 }

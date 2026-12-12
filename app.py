@@ -145,6 +145,10 @@ def process(db,src,run,today,cfg):
     reprice.run(db,src,run,today,cfg,cards,pairs-cards,titles)
     for table in ("ml_price","ml_price_sku"):
         explain.prune(db,run,table)
+    import research
+    progress.stage("research","Исследование скидки по действиям")
+    research.run(db,src,run,x,today,cfg,cards,titles)
+    explain.prune(db,run,"ml_research")
     importance = sh.abs().mul(te.units,axis=0).sum()/te.units.sum()
     top = json.dumps(importance.nlargest(10).to_dict(),ensure_ascii=False)
     peak = None
@@ -354,6 +358,17 @@ def advising(data):
         return out
 
 
+def study(data):
+    shop,groups,skus = selection(data)
+    import details
+    import research
+    with local() as db:
+        last = latest(db,bool(data.get("demo")))
+        if not last:
+            raise ValueError("Нет готового расчёта")
+        return research.load(db,last["id"],shop,details.picked(db,last["id"],shop,groups,skus))
+
+
 def ads(data):
     shop,groups,skus = selection(data)
     import details
@@ -515,6 +530,8 @@ class Handler(BaseHTTPRequestHandler):
                                                 price_hold=price_hold),ensure_ascii=False),))
             elif self.path=="/api/explore":
                 return self.reply(explore(data))
+            elif self.path=="/api/research":
+                return self.reply(study(data))
             elif self.path=="/api/ads":
                 return self.reply(ads(data))
             elif self.path=="/api/price":
