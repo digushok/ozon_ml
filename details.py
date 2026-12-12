@@ -444,6 +444,33 @@ def priced(w,db,run,shop,pick,place,sku_title):
         w.writerow(["Как увеличить скидку",l["title"],l["kind"],l["link"],l["buyer"],l["cost"],l["timing"],l["episodes"]])
 
 
+def jump_report(w, place, report):
+    w.writerow(["Скачки · прогноз", "Магазин", "Дата", "Горизонт", "Изменение, п. п.", "Порог",
+                "Вероятность, %", "Проверено дат", "Скачков", "Брайер", "Брайер частоты",
+                "Ошибка, п. п.", "Без изменения", "При росте от 3 п. п.", "Статус"])
+    for f in report["forecasts"]:
+        for t in f["thresholds"] or [{}]:
+            w.writerow(["Скачки · прогноз", place, f["day"], f["horizon"], number(f.get("change")),
+                        t.get("threshold", ""), share(t.get("probability")), f["dates"], t.get("events", ""),
+                        t.get("brier", ""), t.get("base_brier", ""), number(f.get("mae")),
+                        number(f.get("baseline")), number(f.get("jump_mae")), t.get("status", f["status"])])
+    labels = {"spend":"Расход, %", "revenue":"Выручка, %", "units":"Штуки, %",
+              "price":"Средний дневной сдвиг цены, %", "drr":"ДРР, п. п."}
+    w.writerow(["Скачки · события", "Магазин", "Дата", "Рост, п. п.", "Распродажа", "Дней до события",
+                "Показатель", "Изменение к предыдущему окну, для цены — среднее в окне"])
+    for e in report["events"]:
+        for key, value in e["values"].items():
+            factor, days = key.split("_")
+            w.writerow(["Скачки · события", place, e["day"], number(e["change"]), "да" if e["sale"] else "нет",
+                        days, labels[factor], number(value)])
+    w.writerow(["Скачки · вне распродаж", "Магазин", "Порог", "Дней", "Показатель", "Скачков",
+                "Медиана перед скачком", "Обычных дней", "Медиана в обычные дни"])
+    for row in report["comparisons"]:
+        factor, days = row["factor"].split("_")
+        w.writerow(["Скачки · вне распродаж", place, row["threshold"], days, labels[factor],
+                    row["events"], number(row["before"]), row["controls"], number(row["normal"])])
+
+
 def advertised(w,db,run,shop,pick,place,sku_title):
     """Раздел «Реклама магазина»: что было в прошлом (эпизоды, лаги, обратный порядок) и прогноз с проверенной точностью."""
     import shopads as sa
@@ -457,6 +484,8 @@ def advertised(w,db,run,shop,pick,place,sku_title):
                 r["drr_note"]+" · выручка: "+r["revenue_note"]+" · изменение скидки — SKU к себе вчера, не меньше "+
                 str(r["min_units"])+" оплаченных шт. в оба дня, медиана по не меньше "+str(r["min_skus"])+" SKU · скачок — от +"+
                 number(float(r["jump"]))+" п. п. · повышенный день — расход от "+number(100*float(r["elevated"]))+"% среднего за 7 дней"])
+    if r.get("jumps"):
+        jump_report(w, place, r["jumps"])
     f = r["forecast"]
     w.writerow(["Реклама: прогноз (проверенная точность)","Магазин","День","Модель","Изменение скидки, п. п.",
                 "Вероятность скачка, %","Ошибка на проверке, п. п.","Дат проверки","Brier","Brier по обычной частоте","Лаг"])

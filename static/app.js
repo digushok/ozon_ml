@@ -195,7 +195,7 @@ async function refresh(){
    if(mine===token)renderAds(r)
   }
   if(ui.mode==='forecast'){
-   api('ads',{demo,shop:ui.shop,groups:[],skus:[]}).then(r=>{if(mine===token)$('adsShort').innerHTML='<article><h2>Скидки магазина и реклама</h2>'+adsForecast(r)+'<p><small>Подробно — во вкладке «Реклама».</small></p></article>'}).catch(e=>{$('adsShort').innerHTML=''})
+   api('ads',{demo,shop:ui.shop,groups:[],skus:[]}).then(r=>{if(mine===token)$('adsShort').innerHTML='<article><h2>Скидки магазина и реклама</h2>'+jumpPanel(r.jumps)+adsForecast(r)+'<p><small>Подробно — во вкладке «Реклама».</small></p></article>'}).catch(e=>{$('adsShort').innerHTML=''})
   }
   if(ui.mode==='advice'){
    $('adviceView').innerHTML='<article><p>Считаю…</p></article>'
@@ -299,10 +299,37 @@ async function downloadReport(state){
 const dm=s=>s?s.slice(8,10)+'.'+s.slice(5,7):'—'
 const pc=v=>v==null?'—':Math.round(100*v)+'%'
 const pps=v=>v==null?'—':signed(Math.round(v*100)/100)
+function jumpPanel(j){
+ if(!j?.forecasts?.length)return ''
+ const title='<h2>Скачки скидки магазина · три дня</h2>'
+ const rows=j.forecasts.map(f=>[dm(f.day),f.status?esc(f.status):pps(f.change),
+  ...[3,5,10].map(t=>pc(f.thresholds.find(x=>x.threshold===t)?.probability)),fmt(f.dates)])
+ const scores=j.forecasts.flatMap(f=>f.thresholds.map(t=>[dm(f.day),'+'+t.threshold,fmt(t.events),
+  t.brier.toFixed(4),t.base_brier.toFixed(4),esc(t.status)]))
+ const errors=j.forecasts.filter(f=>!f.status).map(f=>[dm(f.day),fmt(f.mae),fmt(f.baseline),f.jump_mae==null?'—':fmt(f.jump_mae)])
+ const events=j.events.slice().reverse().map(e=>[esc(e.day),pps(e.change),e.sale?'да':'—',
+  ...['spend','drr','revenue','price','units'].map(k=>pps(e.values[k+'_7']))])
+ const names={spend:'Расход, %',drr:'ДРР, п. п.',revenue:'Выручка, %',price:'Цена за день, %',units:'Штуки, %'}
+ const comparison=j.comparisons.map(c=>{
+  const [key,n]=c.factor.split('_')
+  return ['+'+c.threshold,n,names[key],fmt(c.events),pps(c.before),fmt(c.controls),pps(c.normal)]
+ })
+ return title+'<p>Эксперимент. Медиана суточных изменений по сопоставимым SKU в п. п. Каждый день сравнивается с предыдущим. Прочерк означает нехватку данных.</p>'+
+  table(['Дата','Изменение','≥ +3','≥ +5','≥ +10','Дат проверки'],rows)+
+  (scores.length?'<details><summary>Проверка прогноза на следующих неделях</summary><p>Ошибка величины в п. п. по сравнению с нулевым изменением. Скачок — рост от 3 п. п.</p>'+
+   table(['Дата прогноза','Ошибка','Без изменения','При скачках'],errors)+
+   '<p>Ошибка вероятности по Брайеру. Меньше — лучше. Для сравнения взята частота на обучении. Публикуем вероятность при наличии хотя бы пяти событий и пяти остальных дней на проверке.</p>'+
+   table(['Дата','Порог','Событий','Модель','Частота','Итог'],scores)+'</details>':'')+
+  '<details><summary>Что предшествовало скачкам ('+events.length+')</summary>'+
+  '<p>Семь дней до скачка к предыдущим семи. ДРР по суммам. Цена — среднее дневных медиан изменения цены продавца по одинаковым SKU. Все окна доступны в CSV.</p>'+
+  (events.length?table(['Дата','Рост, п. п.','Распродажа','Реклама, %','ДРР, п. п.','Выручка, %','Цена, %','Штуки, %'],events):'<p>Скачков не найдено.</p>')+
+  (comparison.length?'<p>Медианы вне распродаж при пяти и более наблюдениях в обеих группах. Обычные дни — рост меньше 3 п. п. Связь требует проверки экспериментом.</p>'+
+   table(['Порог','Дней в окне','Показатель','Скачков','До скачка','Обычных дней','Обычно'],comparison):'')+'</details>'
+}
 function adsForecast(r){
  const f=r.forecast||{},c=r.check||{}
  return (f.status?'<p>Прогноз на '+dm(f.day)+': '+esc(f.status)+'.</p>':
-  '<p><b>Прогноз на '+dm(f.day)+'</b> <span class="tag">проверенная точность</span><br>Изменение скидки магазина (медиана по сопоставимым SKU к вчера): <b>'+pps(f.change)+' п. п.</b>, вероятность скачка от +'+fmt(r.jump)+' п. п. — <b>'+pc(f.prob)+'</b>.<br><small>'+esc(r.models_names[f.model])+(f.lag?' · лаг '+f.lag+' дн. выбран на обучении':'')+' · на проверке ошибка '+fmt(f.mae)+' п. п. на '+f.dates+' датах, Brier '+fmt(f.brier)+' (по обычной частоте '+fmt(f.base_brier)+')</small></p>')+
+  '<p><b>Прогноз на '+dm(f.day)+'</b> <span class="tag">отдельная модель рекламы</span><br>Изменение скидки магазина (медиана по сопоставимым SKU к вчера): <b>'+pps(f.change)+' п. п.</b>, вероятность скачка от +'+fmt(r.jump)+' п. п. — <b>'+pc(f.prob)+'</b>.<br><small>'+esc(r.models_names[f.model])+(f.lag?' · лаг '+f.lag+' дн. выбран на обучении':'')+' · на проверке ошибка '+fmt(f.mae)+' п. п. на '+f.dates+' датах, Brier '+fmt(f.brier)+' (по обычной частоте '+fmt(f.base_brier)+')</small></p>')+
   '<p><small>'+esc(c.verdict||'')+'</small></p>'
 }
 function adsCards(r){
@@ -316,9 +343,9 @@ function adsCards(r){
 function renderAds(r){
  const lag=r.lag_table||[],eps=(r.episodes||[]).slice(-8).reverse(),m=r.check?.models||{}
  const head='<p><small>Расход — сумма по SKU из витрины «Статистики» (ads_expense, иначе CPC + CPO), московские сутки. '+esc(r.drr_note)+'. Выручка: '+esc(r.revenue_note)+'. Изменение скидки — SKU к себе вчера при '+r.min_units+'+ оплаченных шт. в оба дня'+(r.min_units<5?' (демо: порог 1 шт.)':'')+', затем медиана по '+r.min_skus+'+ сопоставимым SKU. Повышенный день — расход от '+Math.round(r.elevated*100)+'% среднего за 7 предыдущих дней.</small></p>'
- if(!r.spend_known){$('adsView').innerHTML='<article><h2>Реклама магазина</h2><p>В витрине нет расходов на рекламу — разбор невозможен.</p>'+head+'</article>';return}
+ if(!r.spend_known){$('adsView').innerHTML=jumpPanel(r.jumps)+'<article><h2>Реклама магазина</h2><p>В витрине нет расходов на рекламу — разбор невозможен.</p>'+head+'</article>';return}
  const out=r.outlook||[]
- $('adsView').innerHTML='<article><h2>Чего ждать от скидок в магазине в целом</h2>'+adsForecast(r)+
+ $('adsView').innerHTML='<article>'+jumpPanel(r.jumps)+'</article><article><h2>Чего ждать от скидок в магазине в целом</h2>'+adsForecast(r)+
   (out.length?'<h3>Даты после последних всплесков <span class="tag">описание прошлого</span></h3><ul>'+out.map(o=>'<li>'+dm(o.day)+' — через '+o.lag+' дн. после всплеска '+dm(o.episode)+': раньше скачок в '+pc(o.rate)+' случаев, в обычные дни '+pc(o.base_rate)+(o.status?' · '+esc(o.status):'')+'</li>').join('')+'</ul>':'')+head+'</article>'+
   (r.cards?.length?'<article>'+adsCards(r)+'</article>':'')+
   '<article><h2>Повышение расходов → скидки остальных: через сколько дней</h2><p><small>Описание прошлого, не причина. «Скачок» — медиана изменения скидки остальных товаров от +'+fmt(r.jump)+' п. п.; товар с основным приростом расхода и его группа исключены из результата, их расход остаётся во входе. Контроль — товары, у которых своя реклама в тот день была стабильной (±20%). Одна дата магазина — одно наблюдение; эпизод — соседние повышенные дни вместе.</small></p>'+

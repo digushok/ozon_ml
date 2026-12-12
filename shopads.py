@@ -11,6 +11,8 @@
 import json
 import math
 
+import jumps
+
 import numpy as np
 import pandas as pd
 
@@ -267,6 +269,11 @@ class Shop:
         d["units_base"] = d.units.rolling(BASE_DAYS, min_periods=BASE_KNOWN).mean().shift(1)
         d["sale"] = pd.Series(self.days.isin(pd.to_datetime(list(sales))), index=self.days).astype(float)
         d["skip"] = pd.Series(self.days.isin(pd.to_datetime(list(skip))), index=self.days).astype(float)
+        # Дневная медиана сдвига цены по тем же SKU на соседних датах.
+        d["price_change"] = np.nan
+        if "seller_today" in panel:
+            prices = panel.pivot(index="day", columns="sku", values="seller_today").reindex(self.days)
+            d["price_change"] = prices.where(prices > 0).pct_change(fill_method=None).median(axis=1)
         d["moves"] = (moves.reindex(self.days) if moves is not None else np.nan)
         for part in ("all", "cards", "batches"):
             got = [self.outcome(t, part=part) for t in self.days]
@@ -826,6 +833,7 @@ def build(panel, ads, camp, today, sales=(), skip=(), min_units=MIN_UNITS, min_s
             elevated=ELEVATED, revenue_kind=s.revenue_kind, revenue_note=REVENUE.get(s.revenue_kind or "", "Выручки нет"),
             drr_note=DRR, spend_known=spend_known, episodes=eps, lag_table=lag_rows, reverse=s.reverse(LAGS),
             check=result, parts=parts, sku_check=sku_check(s, LAGS) if spend_known else dict(status=NOT_ENOUGH),
+            jumps=jumps.analyze(s.d, s.today),
             forecast=fc, outlook=outlook(s, lag_rows),
             daily=daily[["day", "spend", "cpc", "cpo", "campaigns", "cpc_report", "cpo_report", "unallocated",
                          "revenue", "drr", "base", "ratio", "elevated", "y", "yw", "n", "n_units", "y_cards",
@@ -852,6 +860,8 @@ def run(db, src, run_id, x, today, cfg, cards, demo=False, names=None):
     h = x[(x.day < pd.Timestamp(today)) & x.target.notna()]
     panel = pd.DataFrame(dict(shop=h.shop.astype(str), sku=h.sku.astype(str), group_key=h.group_key.astype("string"),
                               day=h.day, target=h.target, units=h.units))
+    if "seller_today" in h:
+        panel["seller_today"] = h.seller_today
     panel["card"] = [(s, k) in cards for s, k in zip(panel.shop, panel.sku)]
     years = range(pd.Timestamp(today).year-2, pd.Timestamp(today).year+1)
     sales = sale_days(cfg.get("sales", ""), years)
