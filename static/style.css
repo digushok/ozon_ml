@@ -69,3 +69,12 @@ th{text-align:left;color:#58647b;font-weight:600;border-bottom:1px solid #dfe4ee
 .toggle{display:inline-flex;align-items:center;gap:6px;font-size:14px;cursor:pointer;white-space:nowrap}
 #curve .thin{stroke-width:1;opacity:.55}#curve .p6{stroke:#1d3f8f;stroke-width:3}.legend .l6:before{height:4px;background:#1d3f8f}
 .nowrap{white-space:nowrap}
+
+.switch[role=tablist]{flex-wrap:wrap;max-width:100%}
+#researchView select{max-width:100%}
+#researchView label{min-width:0}
+#researchView .studyLink{color:#086c56;background:transparent;text-align:left;padding:4px 0;text-decoration:underline;text-underline-offset:3px}
+#studyDates:not(:empty){scroll-margin-top:170px;background:#f2f8f6;padding:12px;border-radius:12px}
+#researchView .scroll{max-height:480px;overflow:auto}
+#researchView th{position:sticky;top:0;background:#f2f6f8;z-index:1}
+#researchView h3{margin:18px 0 8px}

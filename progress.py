@@ -12,9 +12,9 @@ from pathlib import Path
 
 # Порядок этапов и сколько секунд они идут по умолчанию (замер на демо 0.14.0).
 ORDER = ("prep", "features", "check", "details", "forecast", "fill", "explain", "explain_batch",
-         "advice", "ads", "price", "save")
+         "advice", "ads", "price", "research", "save")
 DEFAULT = dict(prep=1., features=.4, check=2.2, details=2., forecast=.1, fill=.1, explain=1.2, explain_batch=.6,
-               advice=.05, ads=4., price=8., save=.1)
+               advice=.05, ads=4., price=8., research=1., save=.1)
 TIMES = "ml-stage-times.json"
 
 FILE = None
