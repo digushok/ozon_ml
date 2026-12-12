@@ -120,10 +120,10 @@ def save_weeks(db,run,mode,rows):
 
 
 # Признаки уровня магазина: одинаковы у всех товаров магазина в один день.
-SHOPWIDE = ("recent","shop_review_avg","shop_ads_1","shop_ads_3","shop_ads_7","shop_ads_10","shop_ads_14","shop_ads_sum10")
+SHOPWIDE = ("recent","shop_review_avg","shop_ads_1","shop_ads_3","shop_ads_7","shop_ads_10","shop_ads_14","shop_ads_21","shop_ads_sum10","shop_gap_prev")
 
 
-def segments(te,pred,fallback):
+def segments(te,pred,fallback,shop_names=None):
     """Точность по срезам проверки. Срезы по факту дня только для оценки, не для признаков."""
     daily = te.assign(total=te.target*te.units).groupby(["shop","day"],observed=True)[["total","units"]].sum()
     spike = (daily.total/daily.units).rename("shop_day")
@@ -138,6 +138,11 @@ def segments(te,pred,fallback):
            ("Хвост: цена ниже 70% первой продажи",(te.ratio<.7).to_numpy())]
     if "sale" in te:
         out += [("Дни распродаж Озона",(te.sale>0).to_numpy()),("Без распродаж",~(te.sale>0).to_numpy())]
+    for shop in te.shop.unique():
+        mask = (te.shop == shop).to_numpy()
+        title = (shop_names or {}).get(str(shop), str(shop))
+        out.append((f"Магазин «{title}»", mask))
+        out.append((f"Магазин «{title}» · всплеск", mask & (shop_day >= te.recent.to_numpy()+5)))
     cats = te.category.astype("string")
     for cat in cats.dropna().value_counts().index[:4]:
         mine = (cats==cat).fillna(False).to_numpy()
@@ -153,7 +158,7 @@ def segments(te,pred,fallback):
     return rows
 
 
-def train(db,x,cols,run,today,cfg):
+def train(db,x,cols,run,today,cfg,shop_names=None):
     db.executescript(SCHEMA)
     have = {r[1] for r in db.execute("PRAGMA table_info(ml_metrics)")}
     for name in ("bias","no_lag","no_shop","mae_level","mae_change","no_rating"):
@@ -203,7 +208,7 @@ def train(db,x,cols,run,today,cfg):
                 mean(te.curve.notna(),w)*100,mean(te.lag.notna(),w)*100,mean(pred-te.target,w),no_lag,no_shop,
                 by_mode["level"],by_mode["change"],no_rating))
     db.executemany("INSERT INTO ml_segments VALUES(?,?,?,?,?,?,?,?)",
-                   [(run,i,*r) for i,r in enumerate(segments(te,pred,fallback))])
+                   [(run,i,*r) for i,r in enumerate(segments(te,pred,fallback,shop_names))])
     save_weeks(db,run,"forecast",week_rows(te,pd.Series(pred,index=te.index),end,
                dict(lag=te.lag.fillna(fallback),curve=te.curve.fillna(fallback))))
     te["pred"] = pred

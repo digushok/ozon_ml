@@ -94,7 +94,7 @@ BASE = CATS + ["price", "delta", "ratio", "age", "since_first", "before_action",
                "bank", "lag", "recent", "curve_jump", "lag_gap", "old_ratio", "min_ratio"] + \
        [x for x in MART if x not in CATS] + \
        ["comp_ozon_gap", "comp_external_gap", "comp_ozon_change", "comp_external_change"] + \
-       ["shop_ads_1", "shop_ads_3", "shop_ads_7", "shop_ads_10", "shop_ads_14", "shop_ads_sum10"]
+       ["shop_ads_1", "shop_ads_3", "shop_ads_7", "shop_ads_10", "shop_ads_14", "shop_ads_21", "shop_ads_sum10", "shop_gap_prev"]
 CURVE_BATCHES = 5
 
 # Последний снимок дня с индексом цен. Минимальные цены конкурентов Ozon подбирает сам.
@@ -228,6 +228,12 @@ def frame(db, today, forecast=False):
     recent = daily.reset_index().set_index("day").groupby("shop")[["total","units"]].rolling(
         "28D", closed="left").sum()
     x = x.merge((recent.total/recent.units).rename("recent").reset_index(), how="left", on=["shop","day"])
+    # Только завершённый вчерашний день против 28 дней до него, по штукам.
+    daily_level = daily.total / daily.units.where(daily.units > 0)
+    history = (recent.total / recent.units.where(recent.units > 0)).reorder_levels(["day", "shop"])
+    gap = (daily_level - history).rename("shop_gap_prev").reset_index()
+    gap["day"] += pd.Timedelta(days=1)
+    x = x.merge(gap, on=["shop", "day"], how="left")
     # Колонки витрины добавляются по версиям Статистики: отсутствующие остаются пустыми.
     have = {r[1] for r in db.execute("PRAGMA table_info(mart_daily_sku)")}
     mart = read("SELECT shop,sku,date_msk day,"+",".join(c if c in have else "NULL "+c for c in MART+MART_RAW)+
@@ -240,7 +246,7 @@ def frame(db, today, forecast=False):
     seller = x.seller_price_eod.where(x.seller_price_eod>0)
     x["old_ratio"] = x.old_price_eod/seller
     x["min_ratio"] = x.min_price_eod/seller
-    # Расход магазина на рекламу 1, 3, 7, 10, 14 дней назад и за 10 дней — только прошлые дни (с 0.11.0).
+    # Расход магазина на рекламу 1, 3, 7, 10, 14, 21 день назад и за 10 дней — только прошлые дни (с 0.11.0).
     import shopads
     ads,_ = shopads.read(db,today)
     lagged = shopads.lag_features(ads,pd.Timestamp(today)+pd.Timedelta(days=1))
