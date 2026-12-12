@@ -185,6 +185,8 @@ def frame(db, today, forecast=False):
     x["action_share"] = x.act_units/x.units_all.where(x.units_all>0)
     x["multi"] = x.multi_units/x.units_all.where(x.units_all>0)
     x["multi_today"] = x.multi
+    # Факт для ретроспективы магазина. В BASE не входит.
+    x["seller_today"] = x.price
     acted = x.dropna(subset=["group_key"]).groupby(["shop","group_key","day"])[["act_units","units_all"]].sum()
     acted = acted[acted.act_units>=.5*acted.units_all.where(acted.units_all>0)].reset_index()
     starts = acted.groupby(["shop","group_key"]).day.min().rename("action_start").reset_index()
