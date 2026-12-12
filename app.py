@@ -68,22 +68,23 @@ def progress_file(run):
 def worker(run):
     import features
     import progress
-    progress.start(os.getenv("ML_PROGRESS"))
-    progress.step(1,"Подготовка данных",5)
     with local() as db:
         row = db.execute("SELECT * FROM ml_runs WHERE id=?", (run,)).fetchone()
         cfg = config(db)
         today = datetime.fromisoformat(row["started"]).date()
+        progress.start(os.getenv("ML_PROGRESS"),"demo" if row["source"]=="demo" else "real")
         if row["source"]=="demo":
             import demo
+            progress.stage("prep","Подготовка демо-данных")
             with closing(sqlite3.connect(":memory:")) as src:
                 demo.generate(src,today)
                 process(db,src,run,today,cfg)
         else:
-            progress.step(1,"Копия базы Статистики",5)
+            progress.stage("prep","Копия базы Статистики")
             with features.snapshot(row["path"],Path(os.getenv("ML_WORK_DIR",DATA))) as src:
                 process(db,src,run,today,cfg)
-        progress.step(99,"Запись результатов",100)
+        progress.stage("save","Запись результатов")
+    progress.done()
 
 
 def process(db,src,run,today,cfg):
@@ -95,7 +96,7 @@ def process(db,src,run,today,cfg):
     import progress
     cfg = {**DEFAULT,**cfg}
     db.executescript(details.SCHEMA)
-    progress.step(5,"Признаки по заказам и снимкам",12)
+    progress.stage("features","Признаки по заказам и снимкам")
     x,cols = frame(src,today,forecast=True)
     is_demo = db.execute("SELECT source FROM ml_runs WHERE id=?",(run,)).fetchone()[0]=="demo"
     busy = [] if is_demo else collecting(src)
@@ -111,25 +112,25 @@ def process(db,src,run,today,cfg):
     x["background"] = explain.background(x)
     x["sale"] = explain.sale_column(x,cfg)
     # Проверка по неделям: 4 недели × (модель, без «Скидки вчера», без признаков магазина, другая цель).
-    progress.span(12,66,20,"Проверка прогноза по неделям")
     _,te,sh = train(db,x,cols,run,today,cfg,shop_names=details.shop_names(src))
-    progress.step(66,"Важность и интервалы",72)
+    progress.stage("details","Важность и интервалы")
     details.points(db,run,te,sh)
     details.names(db,run,src)
     details.dependence(db,run,te,sh)
     details.explain(db,run,today,te,sh)
     if db.execute("SELECT warning FROM ml_runs WHERE id=?",(run,)).fetchone()[0]:
         db.execute("UPDATE ml_metrics SET preliminary=1 WHERE run_id=?",(run,))
-    progress.span(72,76,1,"Прогноз на сегодня и завтра")
+    progress.stage("forecast","Прогноз на сегодня и завтра")
     details.forecast(db,x,cols,run,today,is_demo,cfg.get("target","level"))
-    progress.step(76,"Заполненность признаков",79)
+    progress.stage("fill","Заполненность признаков")
     explain.fill(db,run,x[x.day<pd_day(today)],cols+explain.EXTRA)
-    progress.span(79,93,5,"Объяснение: товары на одной карточке")
     explain.run(db,src,run,x,cols,today,cfg)
-    progress.step(93,"Что сделать: партии",94)
+    progress.stage("advice","Что сделать: партии и последние поставки")
     advice.batches(db,run,x,today)
+    import supply
+    supply.save(db,src,run,today)
     explain.prune(db,run,"ml_batches")
-    progress.step(94,"Реклама магазина и скидки",97)
+    progress.stage("ads","Реклама магазина и скидки",x.shop.nunique())
     import shopads
     titles = {}
     for s,k,o,n in db.execute("SELECT shop,sku,offer_id,name FROM ml_names WHERE run_id=?",(run,)):
@@ -137,7 +138,7 @@ def process(db,src,run,today,cfg):
     shopads.run(db,src,run,x,today,cfg,explain.chosen(x,src,cfg),is_demo,titles)
     for table in ("ml_ads","ml_ads_sku"):
         explain.prune(db,run,table)
-    progress.step(97,"Смены цены и скидка",98)
+    progress.stage("price","Смены цены и скидка",x.shop.nunique())
     import reprice
     cards = explain.chosen(x,src,cfg)
     pairs = {(str(s),str(k)) for s,k in x[["shop","sku"]].drop_duplicates().astype(str).itertuples(index=False)}
@@ -213,8 +214,11 @@ def live(db,cfg):
                       () if row["source"]=="demo" else (cfg["path"],)).fetchone()
     p = progress.read(progress_file(row["id"])) or dict(pct=0,upto=1,stage="Запуск расчёта")
     elapsed = max(0.,(now()-datetime.fromisoformat(row["started"])).total_seconds())
+    # age — сколько секунд назад процесс написал этот шаг; eta — сколько обычно идёт шаг, left — весь остаток.
+    age = max(0.,time.time()-p["at"]) if p.get("at") else 0.
     return dict(run=row["id"],source=row["source"],pct=p["pct"],upto=p["upto"],stage=p["stage"],
-                elapsed=round(elapsed,1),expected=prev[0] if prev else None)
+                elapsed=round(elapsed,1),expected=prev[0] if prev else None,age=round(age,1),
+                eta=p.get("eta"),left=p.get("left"),known=bool(p.get("known")))
 
 
 def start(kind, warning=None):
@@ -341,7 +345,13 @@ def advising(data):
         db.executescript(explain.SCHEMA)
         cases = [dict(r) for r in db.execute("""SELECT sku,type,effect,status FROM ml_events
                      WHERE run_id=? AND shop=? AND window=3""",(run,shop))]
-        return advice.advise(db,run,shop,details.picked(db,run,shop,groups,skus),explain.summary,explain.event_name,cases)
+        out = advice.advise(db,run,shop,details.picked(db,run,shop,groups,skus),explain.summary,explain.event_name,cases)
+        # Главная: без товаров, которые не принимали на склад 2 месяца и больше (или дата приёмки неизвестна).
+        import supply
+        keep,hidden,known,cut = supply.split(db,run,shop,[p["sku"] for p in out["products"]],now().date())
+        out["products"] = [p for p in out["products"] if p["sku"] in set(keep)]
+        out.update(hidden=hidden,supply_known=known,supply_cut=cut,supply_months=supply.MONTHS)
+        return out
 
 
 def ads(data):

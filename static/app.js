@@ -442,8 +442,14 @@ function renderAdvice(a){
  const head='<div class="notice soft"><strong>Что сделать, чтобы скидка Озона была больше.</strong><br><small>Оценка по модели объяснения при том же фоне Озона: это связь, а не причина. Совет — только если данных по рычагу достаточно и прошлые случаи «до и после» с ним согласны; остальное — гипотезы. Спрос в штуках здесь не оценивается: меняя цену, смотрите и на заказы. Меняйте по одному рычагу.</small>'+(a.rating?'<br><small>Рейтинг магазина на проверке по неделям: с ним ошибка '+fmt(a.rating.mae)+', без него '+fmt(a.rating.no_rating)+' п. п. — '+(a.rating.no_rating>a.rating.mae?'связь подтверждается.':'связь не подтверждается.')+'</small>':'')+'</div>'
  const batches=a.batches.length?'<article><h2>Партии: что было связано с большей скидкой</h2><p><small>Скидка первых '+a.batch_days+' дней акции. Лучшая и худшая половины партий одной категории в магазине.</small></p>'+
   a.batches.map(b=>'<h3>'+esc(b.category)+' <small>'+b.batches+' парт.</small></h3>'+(b.enough?'<p><small>Скидка: лучшие '+fmt(b.best_disc)+'%, худшие '+fmt(b.worst_disc)+'%</small></p><ul>'+b.tips.map(t=>'<li>'+esc(t)+'</li>').join('')+'</ul>':'<p><small>Мало партий для сравнения: нужно не меньше '+a.min_batches+'.</small></p>')).join('')+'</article>':''
+ // Товары без поставок 2 месяца и больше (по последней приёмке на склад Озона) на главной не показываем.
+ const dm=v=>v?v.slice(8,10)+'.'+v.slice(5,7)+'.'+v.slice(0,4):''
+ const hid=a.hidden||[]
+ const gone=hid.length?'<details class="notice soft"><summary>Скрыто товаров: '+hid.length+' — не было поставок '+a.supply_months+' месяца и больше</summary><small>'+
+   (a.supply_known?'Считаем от последней подтверждённой приёмки на склад Озона; показываем, если она не раньше '+dm(a.supply_cut)+'. Продажи старого остатка, возвраты и отменённые заявки срок не продлевают.':'В копии «Статистики Ozon» нет заявок на поставку — дата последней поставки неизвестна. Нужна «Статистика Ozon» 1.9 или новее.')+
+   '</small><ul>'+hid.map(h=>'<li>'+esc(names[h.sku]||h.sku)+' — '+(h.last?'последняя поставка '+dm(h.last):'поставок не найдено')+'</li>').join('')+'</ul></details>':''
  if(!a.products.length){
-  $('adviceView').innerHTML='<article>'+head+'<h2>Нет товаров на одной карточке</h2><p>'+(ui.groups.length||ui.skus.length?'В выбранном только товары партиями — для них ниже сравнение партий.':'В магазине нет товаров на одной карточке с продажами.')+'</p></article>'+batches
+  $('adviceView').innerHTML='<article>'+head+gone+'<h2>Нет товаров на одной карточке</h2><p>'+(hid.length?'Все товары на одной карточке скрыты: не было поставок '+a.supply_months+' месяца и больше.':ui.groups.length||ui.skus.length?'В выбранном только товары партиями — для них ниже сравнение партий.':'В магазине нет товаров на одной карточке с продажами.')+'</p></article>'+batches
   return
  }
  if(!a.products.some(p=>p.sku===ui.focus))ui.focus=a.products.length===1?a.products[0].sku:''
@@ -463,7 +469,7 @@ function renderAdvice(a){
    (one?'<h3>Что если изменить цену</h3>'+cover+steps+(other?'<h3>Что если — другие рычаги</h3>'+other:''):'<details><summary>Что если: цена и другие рычаги</summary>'+steps+other+'</details>')+'</article>'
  }
  $('adviceView').innerHTML='<article>'+head+'<div class="row"><h2>Товары на одной карточке</h2><select id="focus2" aria-label="Товар"><option value="">Все выбранные ('+a.products.length+')</option>'+a.products.map(p=>'<option value="'+esc(p.sku)+'">'+esc(names[p.sku]||p.sku)+'</option>').join('')+'</select></div>'+
-  '<p><small>«Что если» — на последнем дне с продажами, всё остальное как было. Значения, которых у товара не было, помечены: модель их не видела и может ошибаться.</small></p></article>'+
+  '<p><small>«Что если» — на последнем дне с продажами, всё остальное как было. Значения, которых у товара не было, помечены: модель их не видела и может ошибаться.</small></p>'+gone+'</article>'+
   shown.map(card).join('')+batches+
   '<article><h2>Скачать отчёт</h2><p><small>CSV для Excel: советы, «что если», партии, объяснение и «до и после».</small></p><button id="download3" class="primary">Скачать отчёт</button> <small id="dlstate3"></small></article>'
  $('focus2').value=ui.focus
@@ -544,8 +550,9 @@ if('serviceWorker' in navigator&&isSecureContext)navigator.serviceWorker.registe
  if(q.size)history.replaceState(null,'','/')}
 
 
-// Живая шкала расчёта. Процесс сообщает этап и проценты; между сообщениями полоса плавно идёт
-// к концу этапа по времени — по длительности прошлого такого же расчёта, а без неё — замедляясь.
+// Живая шкала расчёта. Процесс сообщает этап, проценты и сколько обычно идёт текущий шаг (по прошлому
+// такому же расчёту). Между сообщениями полоса плавно идёт к концу шага по этому времени, а без него —
+// замедляясь; конец шага не проходит, назад не идёт.
 let live=null,shown=0,anim=null,hideAt=0
 const clock=s=>{s=Math.max(0,Math.round(s));return Math.floor(s/60)+':'+String(s%60).padStart(2,'0')}
 function liveProgress(d){
@@ -565,21 +572,19 @@ function liveProgress(d){
 }
 function drawProgress(){
  if(!live)return
- const now=performance.now(),elapsed=live.elapsed+(live.done?0:(now-live.got)/1000)
+ const now=performance.now(),dt=live.done?0:(now-live.got)/1000,elapsed=live.elapsed+dt,since=(live.age||0)+dt,eta=live.eta||0
  let goal=live.pct
- if(!live.done){
-  const cap=Math.max(live.pct,live.upto-.5)
-  goal=live.expected?Math.min(cap,Math.max(live.pct,100*elapsed/live.expected)):Math.max(live.pct,shown+(cap-shown)*.04)
- }
- // Плавно догоняем цель, назад не идём.
+ if(!live.done&&live.upto>live.pct)goal=live.pct+(live.upto-live.pct)*(eta>0?Math.min(.95,since/eta):1-Math.exp(-since/15))
  if(goal>shown)shown=live.done?100:Math.min(100,shown+Math.max((goal-shown)*.3,Math.min(.15,goal-shown)))
- const left=live.done?0:live.expected?Math.max(live.expected-elapsed,(100-shown)/100*live.expected*.2):shown>8?elapsed*(100-shown)/shown:null
+ // Осталось: по времени этапов прошлого расчёта; без него — по скорости этого.
+ const left=live.done?0:live.known&&live.left!=null?live.left-eta+Math.max(eta-since,eta*.1):shown>8?elapsed*(100-shown)/shown:null
+ const slow=!live.done&&eta>0&&since>2*eta+10
  $('pBar').style.width=shown.toFixed(1)+'%'
  $('pBar').classList.toggle('fail',!!live.done&&live.stage.startsWith('Расчёт не удался'))
  $('pPct').textContent=Math.floor(shown)+'%'
  $('pStage').textContent=(live.source==='demo'?'Демо · ':'')+live.stage
  $('progress').setAttribute('aria-valuenow',Math.floor(shown))
- $('pTime').textContent=live.done?'Расчёт занял '+clock(elapsed):'Прошло '+clock(elapsed)+(left!=null?' · осталось ~'+clock(left)+(live.expected?'':' (оценка по ходу, прошлого расчёта нет)'):' · оцениваю время')
+ $('pTime').textContent=live.done?'Расчёт занял '+clock(elapsed):'Прошло '+clock(elapsed)+(left!=null?' · осталось ~'+clock(left)+(live.known?'':' (оценка по ходу, прошлого расчёта нет)'):' · оцениваю время')+(slow?' · этап идёт дольше обычного':'')
  if(hideAt&&now>hideAt){clearInterval(anim);anim=null;live=null;shown=0;$('progress').hidden=true}
 }
 

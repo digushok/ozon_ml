@@ -12,6 +12,7 @@ import json
 import math
 
 import jumps
+import progress
 
 import numpy as np
 import pandas as pd
@@ -838,6 +839,7 @@ def build(panel, ads, camp, today, sales=(), skip=(), min_units=MIN_UNITS, min_s
             daily=daily[["day", "spend", "cpc", "cpo", "campaigns", "cpc_report", "cpo_report", "unallocated",
                          "revenue", "drr", "base", "ratio", "elevated", "y", "yw", "n", "n_units", "y_cards",
                          "y_batches", "sale", "skip", "skus_with_spend"]].tail(120).to_dict("records")))
+        progress.tick()
     return out
 
 
