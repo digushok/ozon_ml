@@ -112,7 +112,7 @@ def process(db,src,run,today,cfg):
     x["sale"] = explain.sale_column(x,cfg)
     # Проверка по неделям: 4 недели × (модель, без «Скидки вчера», без признаков магазина, другая цель).
     progress.span(12,66,20,"Проверка прогноза по неделям")
-    _,te,sh = train(db,x,cols,run,today,cfg)
+    _,te,sh = train(db,x,cols,run,today,cfg,shop_names=details.shop_names(src))
     progress.step(66,"Важность и интервалы",72)
     details.points(db,run,te,sh)
     details.names(db,run,src)

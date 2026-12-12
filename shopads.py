@@ -172,20 +172,28 @@ def read(src, today):
     return a, camp
 
 
-FEATURE_LAGS = (1, 3, 7, 10, 14)
+FEATURE_LAGS = (1, 3, 7, 10, 14, 21)
 FEATURES = ["shop_ads_"+str(L) for L in FEATURE_LAGS]+["shop_ads_sum10"]
+
+
+def covered_spend(matrix):
+    """Сравниваем охват с медианой предыдущих непустых дней этого магазина."""
+    known = matrix.notna().sum(axis=1)
+    usual = known.where(known > 0).expanding().median().shift(1)
+    enough = known >= KNOWN_SHARE * usual.fillna(known)
+    return matrix.sum(axis=1, min_count=1).where(enough)
 
 
 def shop_spend(ads):
     """Расход магазина по календарным дням: сумма по SKU; день без расходов у большинства SKU — пропуск, не ноль."""
     out = []
     for shop, a in ads.groupby("shop"):
-        m = a.pivot_table(index="day", columns="sku", values="spend", aggfunc="sum")
+        m = a.dropna(subset=["spend"]).pivot_table(index="day", columns="sku", values="spend", aggfunc="sum")
+        if m.empty:
+            continue
         m = m.reindex(pd.date_range(m.index.min(), m.index.max(), freq="D"))
-        known = m.notna().sum(axis=1)
-        usual = known[known > 0].median() if (known > 0).any() else 0
         out.append(pd.DataFrame(dict(shop=str(shop), day=m.index,
-                                     spend=m.sum(axis=1, min_count=1).where(known >= KNOWN_SHARE*usual).to_numpy())))
+                                     spend=covered_spend(m).to_numpy())))
     return pd.concat(out, ignore_index=True) if out else pd.DataFrame(columns=["shop", "day", "spend"])
 
 
@@ -228,12 +236,10 @@ class Shop:
                                sku=g.sku.to_numpy(str), group=g.group_key.to_numpy(str), card=g.card.to_numpy(bool))
                        for d, g in self.ch.groupby("day")}
         # Расход по SKU: календарная матрица, пропуск остаётся пропуском.
-        spend = ads.pivot_table(index="day", columns="sku", values="spend", aggfunc="sum")
+        spend = ads.dropna(subset=["spend"]).pivot_table(index="day", columns="sku", values="spend", aggfunc="sum")
         self.own = spend.reindex(self.days)
         self.own_base = self.own.rolling(BASE_DAYS, min_periods=BASE_KNOWN).mean().shift(1)
-        known = self.own.notna().sum(axis=1)
-        usual = known[known > 0].median() if (known > 0).any() else 0
-        total = self.own.sum(axis=1, min_count=1).where(known >= KNOWN_SHARE*usual)
+        total = covered_spend(self.own)
         total[self.days >= self.today] = np.nan
         rev_kind = "revenue" if ads.revenue.notna().any() else "orders_sum"
         self.revenue_kind = rev_kind if ads[rev_kind].notna().any() else None
