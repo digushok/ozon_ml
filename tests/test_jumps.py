@@ -15,7 +15,7 @@ def example():
     dates = pd.date_range("2026-01-01", periods=180)
     days = np.arange(len(dates))
     spend = 100 + days % 13
-    return pd.DataFrame(dict(spend=spend, revenue=1000., drr_spend=spend, drr_revenue=1000.,
+    return pd.DataFrame(dict(spend=spend, revenue=1000., drr=spend/10, drr_spend=spend, drr_revenue=1000.,
                              price_change=0.01, units=40., ratio=spend/100, n=7, sale=0, skip=0,
                              y=np.select([days%12 == 1, days%12 == 3, days%12 == 5], [3., 5., 10.], 0.)),
                         index=dates)
