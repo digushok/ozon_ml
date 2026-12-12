@@ -389,7 +389,43 @@ CREATE TABLE discount_event_effect(
   "disc_change_p75" REAL,
   "orders_change_median" REAL,
   "collected_at" TEXT);
+CREATE TABLE hist_supply_order(
+  "shop" TEXT, "order_id" INTEGER, "supply_id" INTEGER, "state" TEXT, "supply_state" TEXT,
+  "accepted_at" TEXT, "accepted_date" TEXT, "qty_accepted" INTEGER,
+  PRIMARY KEY("shop","order_id","supply_id"));
+CREATE TABLE hist_supply_order_item(
+  "shop" TEXT, "order_id" INTEGER, "supply_id" INTEGER, "sku" INTEGER, "offer_id" TEXT,
+  "qty_declared" INTEGER, "qty_accepted" INTEGER, PRIMARY KEY("shop","order_id","supply_id","sku"));
+CREATE TABLE supply_arrival(
+  "shop" TEXT, "order_id" INTEGER, "supply_id" INTEGER, "sku" INTEGER, "state" TEXT,
+  "acceptance_started_at" TEXT, "acceptance_started_date" TEXT, PRIMARY KEY("shop","order_id","supply_id","sku"));
 """
+
+
+# Заявки на поставку (как в Статистике 1.9.0): (магазин, SKU, дней назад, статус, принято шт, только supply_arrival).
+# «Видеоняня» у «Северного» последний раз принята 75 дней назад: свежая отменённая заявка и поставка с актом «0 шт»
+# срок не продлевают — на главной её нет. У «Южного» видеоняня — по началу приёмки (supply_arrival).
+SUPPLIES = [("Северный", 201, 12, "COMPLETED", 40, False), ("Северный", 202, 30, "COMPLETED", 60, False),
+            ("Северный", 203, 75, "COMPLETED", 30, False), ("Северный", 203, 5, "CANCELLED", None, False),
+            ("Северный", 203, 9, "COMPLETED", 0, False),
+            ("Южный", 201, 20, "COMPLETED", 40, False), ("Южный", 202, 45, "COMPLETED", 50, False),
+            ("Южный", 203, 3, "ACCEPTANCE_AT_STORAGE_WAREHOUSE", None, True)]
+
+
+def supplies(db, today):
+    for n, (shop, sku, ago, state, qty, arrival_only) in enumerate(SUPPLIES, 1):
+        day = str(today-timedelta(days=ago))
+        db.execute("INSERT INTO hist_supply_order VALUES(?,?,1,?,?,?,?,?)",
+                   (shop, n, state, state, None if arrival_only or state == "CANCELLED" else day+"T08:00:00Z",
+                    None if arrival_only or state == "CANCELLED" else day, qty))
+        db.execute("INSERT INTO hist_supply_order_item VALUES(?,?,1,?,?,?,?)", (shop, n, sku, "A-"+str(sku), 50, qty))
+        if state != "CANCELLED":
+            db.execute("INSERT INTO supply_arrival VALUES(?,?,1,?,?,?,?)", (shop, n, sku, state, day+"T08:00:00Z", day))
+    # Партии (101–108) — каждая привезена в день первой продажи.
+    for shop, sku, first in db.execute("SELECT shop,sku,min(date_msk) FROM hist_posting_item WHERE sku<200 GROUP BY shop,sku").fetchall():
+        n += 1
+        db.execute("INSERT INTO hist_supply_order VALUES(?,?,1,'COMPLETED','COMPLETED',?,?,100)", (shop, n, first+"T08:00:00Z", first))
+        db.execute("INSERT INTO hist_supply_order_item VALUES(?,?,1,?,?,100,100)", (shop, n, sku, "B-"+str(sku)))
 
 
 # Товары на одной карточке: (SKU, группа, ручная, тип). Ключ-дата — автогруппа «без группы».
@@ -486,6 +522,7 @@ def generate(db, today, days=154):
                     db.execute("""INSERT INTO events(shop,sku,date_msk,scope,type)
                                   VALUES(?,?,?,'sku','action_in')""",(shop,sku,day))
     cards(db, today, first, sales)
+    supplies(db, today)
     db.execute("""INSERT INTO discount_curve(shop,level,group_key,date_msk,day_n,units,ozon_disc_median)
         SELECT i.shop,'group',g.group_key,i.date_msk,
         julianday(i.date_msk)-julianday(b.start_date),sum(quantity),

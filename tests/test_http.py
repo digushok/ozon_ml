@@ -79,6 +79,13 @@ class HttpTest(unittest.TestCase):
                     advice = json.loads(call("/api/advice",{"demo":True,"shop":shop}))
                     self.assertTrue(advice["products"])
                     self.assertTrue(all("recs" in p and "steps" in p for p in advice["products"]))
+                    # Главная: видеоняню «Северного» не привозили 75 дней (свежая отмена и акт «0 шт» не в счёт).
+                    for name,hidden in (("Северный",["203"]),("Южный",[])):
+                        a = json.loads(call("/api/advice",{"demo":True,"shop":name}))
+                        self.assertTrue(a["supply_known"])
+                        self.assertEqual([h["sku"] for h in a["hidden"]],hidden)
+                        self.assertEqual(sorted(p["sku"] for p in a["products"])+hidden,
+                                         sorted(["201","202","203"]),name)
                     self.assertTrue(any(l.startswith("Что если: цена;") for l in lines))
                     for part in ("Реклама: лаги;","Реклама: проверка;","Реклама: эпизод;","Реклама: по дням;","Реклама: товар;"):
                         self.assertTrue(any(l.startswith(part) for l in lines),part)

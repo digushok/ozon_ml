@@ -12,6 +12,7 @@ import math
 import numpy as np
 import pandas as pd
 
+import progress
 from shopads import clean
 
 SCHEMA = """
@@ -471,6 +472,7 @@ def build(lines, today, cards, batch_skus=(), sales=(), skip=(), hold=HOLD_PCT, 
                     events=[event_row(e, (names or {}).get(shop)) for e in evs][-400:],
                     levers=levers(summary, cm, im))
         out[shop] = dict(data=data, skus=skus)
+        progress.tick()
     return out
 
 

@@ -8,8 +8,9 @@ import numpy as np
 import pandas as pd
 
 import advice as adv
+import progress
 from features import CATS, DEFAULT_SALES, KEY, sale_days
-from model import Model, contributions, importance, mean, rolling, save_weeks, week_rows
+from model import WEEKS, Model, contributions, importance, mean, rolling, save_weeks, week_rows
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS ml_fill(run_id INTEGER,shop TEXT,sku TEXT,feature TEXT,rows INTEGER,filled INTEGER,
@@ -268,12 +269,15 @@ def run(db, src, run_id, x, cols, today, cfg):
     ecols = [c for c in cols if c not in DROP and not c.startswith("effect_")]+EXTRA
     xe = hist[mine].copy()
     if len(xe):
+        progress.stage("explain", "Объяснение: товары на одной карточке", WEEKS+2)
         final = explain_part(db, run_id, xe, ecols, end, "explain", HISTORY_DAYS, 0)
         adv.save(db, run_id, adv.scenarios(final, xe, ecols))
         events(db, src, run_id, xe, today, cfg)
+        progress.tick()
     # Партии: «День партии» и «Дней с первой продажи» остаются, «Скидка вчера», кривая и прошлые эффекты — нет.
     xb = hist[~mine].copy()
     if len(xb) >= 30:
+        progress.stage("explain_batch", "Объяснение: товары партиями", WEEKS+1)
         nb = neighbors(src, today)
         keys = pd.DataFrame(dict(shop=xb.shop.astype(str), sku=xb.sku.astype(str), day=xb.day), index=xb.index)
         got = keys.merge(nb, how="left", on=["shop", "sku", "day"])

@@ -80,6 +80,7 @@ def rolling(valid,cols,mode,end,shap=False,minimum=30):
         tr = valid[valid.day<a]
         te = valid[(valid.day>=a)&(valid.day<b)]
         if te.empty or len(tr)<minimum:
+            progress.tick()  # неделя без модели — шаг шкалы всё равно пройден
             continue
         model = Model(tr,cols,mode)
         pred.loc[te.index] = model.predict(te)
@@ -172,6 +173,9 @@ def train(db,x,cols,run,today,cfg,shop_names=None):
     if len(tr)<30 or te.empty:
         raise ValueError("Нужно минимум 30 строк до последних четырёх недель и продажи в период проверки")
     mode = cfg.get("target","level")
+    rated = "shop_review_avg" in cols and valid.shop_review_avg.nunique()>1
+    # Шкала: 4 недели × (модель, без «Скидки вчера», без признаков магазина, другая цель, без рейтинга).
+    progress.stage("check","Проверка прогноза по неделям",WEEKS*(5 if rated else 4))
     # Скользящая проверка: каждая из четырёх недель — моделью, обученной на всём до неё.
     pred,sh,model = rolling(valid,cols,mode,end,shap=True)
     pred = pred.loc[te.index].to_numpy()
@@ -197,7 +201,6 @@ def train(db,x,cols,run,today,cfg,shop_names=None):
     other = without(set(),"change" if mode=="level" else "level")
     # Проверка рейтинга магазина: та же проверка по неделям без него. Если без рейтинга не хуже —
     # связь рейтинга со скидкой на отложенных неделях не подтверждается.
-    rated = "shop_review_avg" in cols and valid.shop_review_avg.nunique()>1
     no_rating = without({"shop_review_avg"}) if rated else None
     by_mode = {mode:score,("change" if mode=="level" else "level"):other}
     db.execute("""INSERT INTO ml_metrics(run_id,mae,curve,lag,gain,preliminary,days,batches,history,
