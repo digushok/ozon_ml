@@ -443,7 +443,7 @@ def state(demo):
 
 # Страница, приложение для установки (манифест, service worker) и иконки.
 FILES = {"/":("index.html","text/html"),"/style.css":("style.css","text/css"),
-         "/app.js":("app.js","text/javascript"),"/sw.js":("sw.js","text/javascript"),
+         "/app.js":("app.js","text/javascript"),"/adalerts.js":("adalerts.js","text/javascript"),"/sw.js":("sw.js","text/javascript"),
          "/manifest.webmanifest":("manifest.webmanifest","application/manifest+json"),
          "/favicon.ico":("icons/favicon.ico","image/x-icon"),
          "/apple-touch-icon.png":("icons/apple-touch-icon.png","image/png"),
@@ -478,6 +478,11 @@ class Handler(BaseHTTPRequestHandler):
                               cache="no-cache" if name.startswith("icons/") else "no-store")
         if self.path == "/api/ping":
             return self.reply({"version":VERSION})
+        if self.path == "/api/ad_alerts":
+            # плашка о росте расхода на рекламу: alerts.json рядом с базой «Статистики» (только чтение)
+            import adalerts
+            with local() as db:
+                return self.reply(adalerts.load(adalerts.path_near(config(db)["path"])))
         if self.path in ("/api/state","/api/demo"):
             return self.reply(state(self.path.endswith("demo")))
         self.send_error(404)
