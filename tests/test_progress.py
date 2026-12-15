@@ -66,3 +66,37 @@ class ProgressTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SnapshotProgressTest(unittest.TestCase):
+    def test_copy_moves_the_bar(self):
+        """Копия базы Статистики двигает шкалу этапа «prep» по страницам, без «N из M» в подписи."""
+        import sqlite3
+        from contextlib import closing
+        import features
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp)/"ozon.db"
+            with closing(sqlite3.connect(src)) as c:
+                c.execute("CREATE TABLE t(x TEXT)")
+                c.executemany("INSERT INTO t VALUES(?)", [("x"*2000,) for _ in range(3000)])
+                c.commit()
+            f = Path(tmp)/"progress-2.json"
+            progress.start(f, "real")
+            progress.stage("prep", "Копия базы Статистики")
+            seen = []
+            orig = progress._write
+
+            def spy():
+                orig()
+                seen.append(progress.read(f))
+            progress._write = spy
+            try:
+                with features.snapshot(src, Path(tmp)) as db:
+                    self.assertEqual(db.execute("SELECT count(*) FROM t").fetchone()[0], 3000)
+            finally:
+                progress._write = orig
+            self.assertGreaterEqual(len(seen), 2)
+            self.assertEqual(seen[-1]["stage"], "Копия базы Статистики")
+            pcts = [s["pct"] for s in seen]
+            self.assertEqual(pcts, sorted(pcts))
+            self.assertGreater(pcts[-1], pcts[0])

@@ -49,7 +49,7 @@ def stage(key, label, n=1):
     if _s is None:
         return
     _close()
-    _s.update(key=key, label=label, n=max(int(n), 1), i=0, began=time.monotonic())
+    _s.update(key=key, label=label, n=max(int(n), 1), i=0, began=time.monotonic(), count=True)
     _write()
 
 
@@ -58,6 +58,16 @@ def tick():
     if _s is None or _s["key"] is None:
         return
     _s["i"] = min(_s["i"]+1, _s["n"])
+    _write()
+
+
+def at(i, n):
+    """Ход внутри этапа, когда шагов заранее не знали: i из n (страницы копии базы, магазины исследования)."""
+    if _s is None or _s["key"] is None:
+        return
+    _s["n"] = max(int(n), 1)
+    _s["i"] = max(0, min(int(i), _s["n"]))
+    _s["count"] = False          # «1234 из 50000» страниц в подписи не нужно — только шкала
     _write()
 
 
@@ -94,7 +104,7 @@ def _write():
     pct = max(_s["last"], min(99., 100*done_s/total))
     _s["last"] = pct
     upto = max(pct, min(99.5, 100*(before+w*min(i+1, n)/n)/total))
-    label = _s["label"]+(" · "+str(i)+" из "+str(n) if n > 1 else "")
+    label = _s["label"]+(" · "+str(i)+" из "+str(n) if n > 1 and _s.get("count", True) else "")
     _atomic(FILE, dict(pct=round(pct, 1), upto=round(upto, 1), stage=label, at=time.time(),
                        eta=round(w/n if i < n else 0., 2), left=round(max(total-done_s, 0.), 1), known=_s["known"]))
 
