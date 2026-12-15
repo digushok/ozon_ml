@@ -32,7 +32,10 @@ def snapshot(path, folder):
     with tempfile.TemporaryDirectory(dir=folder) as tmp:
         file = Path(tmp) / "snapshot.db"
         with source(path) as db, closing(sqlite3.connect(file)) as copy:
-            db.backup(copy, pages=512, sleep=.1)
+            import progress
+            # шкала по страницам копии: база Статистики в сотни МБ копируется минуты
+            db.backup(copy, pages=512, sleep=.1,
+                      progress=lambda _st, left, total: progress.at(total-left, total) if total else None)
         with source(file) as db:
             yield db
 

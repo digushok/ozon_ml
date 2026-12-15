@@ -113,11 +113,15 @@ def process(db,src,run,today,cfg):
     x["sale"] = explain.sale_column(x,cfg)
     # Проверка по неделям: 4 недели × (модель, без «Скидки вчера», без признаков магазина, другая цель).
     _,te,sh = train(db,x,cols,run,today,cfg,shop_names=details.shop_names(src))
-    progress.stage("details","Важность и интервалы")
+    progress.stage("details","Важность и интервалы",4)
     details.points(db,run,te,sh)
+    progress.tick()
     details.names(db,run,src)
+    progress.tick()
     details.dependence(db,run,te,sh)
+    progress.tick()
     details.explain(db,run,today,te,sh)
+    progress.tick()
     if db.execute("SELECT warning FROM ml_runs WHERE id=?",(run,)).fetchone()[0]:
         db.execute("UPDATE ml_metrics SET preliminary=1 WHERE run_id=?",(run,))
     progress.stage("forecast","Прогноз на сегодня и завтра")

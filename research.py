@@ -624,13 +624,21 @@ def reference(a):
 
 def run(db,src,run_id,x,today,cfg,cards,titles):
     db.execute("CREATE TABLE IF NOT EXISTS ml_research(run_id INTEGER, shop TEXT, data TEXT, PRIMARY KEY(run_id,shop))")
+    import progress
     shops = inputs(src,x,today,cfg,cards,titles)
-    refs = {s:reference(a) for s,a in shops.items() if compact(a.name) in ("discon","birshop")}
-    for s,a in shops.items():
+    n = 1+2*len(shops)          # чтение, опора по магазину, расчёт по магазину
+    progress.at(1,n)
+    refs = {}
+    for k,(s,a) in enumerate(shops.items()):
+        if compact(a.name) in ("discon","birshop"):
+            refs[s] = reference(a)
+        progress.at(2+k,n)
+    for k,(s,a) in enumerate(shops.items()):
         other = [v for name,v in refs.items() if name!=s and compact(a.name) in ("discon","birshop")]
         report = measure(a,other)
         db.execute("INSERT OR REPLACE INTO ml_research VALUES(?,?,?)",
                    (run_id,s,json.dumps(report,ensure_ascii=False,allow_nan=False,separators=(",",":"))))
+        progress.at(2+len(shops)+k,n)
 
 def summarize(data, picked=None):
     keep = set(map(str,picked)) if picked is not None else None
