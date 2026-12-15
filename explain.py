@@ -284,6 +284,7 @@ def run(db, src, run_id, x, cols, today, cfg):
         for c in NEIGHBORS:
             xb[c] = pd.to_numeric(got[c], errors="coerce").to_numpy()
         explain_part(db, run_id, xb, ecols+NEIGHBORS, end, "explain_batch", BATCH_HISTORY_DAYS, 1)
+    db.executescript(adv.SCHEMA)   # без товаров «на одной карточке» советов нет, а таблица нужна для чистки
     for table in ("ml_explain_points", "ml_explain_sku", "ml_events", "ml_advice"):
         prune(db, run_id, table)
 
