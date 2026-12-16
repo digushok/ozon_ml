@@ -101,7 +101,7 @@ load()
 const signed=v=>(v>0?'+':'')+fmt(v)
 // Выбор групп и товаров хранится в браузере отдельно для демо и своих данных.
 const store=JSON.parse(localStorage.getItem('ozonml-ui')||'{}')
-const fresh=()=>({groups:[],skus:[],feature:null,sku:null,report:null,mode:'research',window:3,focus:'',v09:1,batches:false})
+const fresh=()=>({groups:[],skus:[],feature:null,sku:null,report:null,mode:'advice',window:3,focus:'',v09:1,batches:false})
 // Недостающие поля сохранённого выбора (из старых версий) берутся по умолчанию.
 const view=()=>{const k=demo?'demo':'real',v=store[k]??=fresh();for(const[f,d]of Object.entries(fresh()))if(!(f in v))v[f]=f==='v09'?0:d;return v}
 const remember=()=>localStorage.setItem('ozonml-ui',JSON.stringify(store))
@@ -417,6 +417,7 @@ function renderExplain(x){
  $('download2').onclick=()=>downloadReport('dlstate2')
  bindToggle();bindAdd(x)
 }
+let studyAll=false   // «Исследование»: показывать и строки «Мало сравнений»
 function bindToggle(){$('batchToggle').onchange=e=>{view().batches=e.target.checked;view().focus='';remember();refresh()}}
 // Общая кривая «День партии»: линия — дни без распродаж, точки — дни распродаж.
 function drawCurve(c){
@@ -678,14 +679,19 @@ function renderStudy(r){
   const key=$('studyKey').value,scope=$('studyScope').value,lag=$('studyLag').value
   const pick=(k,n)=>(!key||key===k)&&(!lag||n===Number(lag))
   const lines=r.rows.filter(a=>pick(a.key,a.lag)&&a.scope===scope).sort((a,b)=>a.key===b.key?a.lag-b.lag:b.n-a.n||a.key.localeCompare(b.key))
+  const few=lines.filter(a=>a.status==='Мало сравнений').length
   const rowsFor=act=>{
-   const group=lines.filter(a=>r.actions.includes(a.key)===act)
+   const group=lines.filter(a=>r.actions.includes(a.key)===act&&(studyAll||a.status!=='Мало сравнений'))
    if(!group.length)return ''
    return '<h3>'+(act?'Действия и поставки':'Изменения показателей')+'</h3>'+table(
     ['Событие','День','Факт','С поправкой','Рост / сравнений','Дат','Платит, ₽','Заказы, шт.','Реклама, ₽','Прибыль, ₽','Вывод'],
     group.map(a=>['<button class="studyLink" data-i="'+r.rows.indexOf(a)+'">'+esc(r.labels[a.key])+'</button>',a.lag,sign(a.raw),'<b>'+sign(a.effect)+'</b>',a.positive+' / '+a.n,a.total,sign(a.paid),sign(a.orders),sign(a.spend),sign(a.profit),esc(a.status)]))
   }
-  $('studyRows').innerHTML=(lines.length?'<small>Нажмите на событие, чтобы увидеть даты. Рост считается по дням с поправкой.</small>':'<p>Нет подходящих сравнений. Проверьте срок, область и данные ниже.</p>')+'<div id="studyDates"></div>'+rowsFor(true)+rowsFor(false)
+  const shown=rowsFor(true)+rowsFor(false)
+  $('studyRows').innerHTML=(lines.length?'<small>Нажмите на событие, чтобы увидеть даты. Рост считается по дням с поправкой.</small>':'<p>Нет подходящих сравнений. Проверьте срок, область и данные ниже.</p>')+
+   (few?'<p><label class="toggle"><input type="checkbox" id="studyAll"'+(studyAll?' checked':'')+'> Показать строки «Мало сравнений» ('+few+' из '+lines.length+')</label></p>':'')+
+   '<div id="studyDates"></div>'+(shown||(lines.length?'<p class="muted">Все строки — «Мало сравнений»: надёжных выводов пока нет. Их можно показать галочкой выше.</p>':''))
+  if(few)$('studyAll').onchange=e=>{studyAll=e.target.checked;draw()}
   $('studyRows').querySelectorAll('.studyLink').forEach(btn=>btn.onclick=()=>{
    const a=r.rows[+btn.dataset.i],dest=$('studyDates')
    dest.innerHTML='<h3>'+esc(r.labels[a.key])+' · день '+a.lag+'</h3><p>Смешанных дат '+a.mixed+' из '+a.total+'. Последние даты'+(a.cost==null?'':'. Стоимость рассрочки '+fmt(a.cost)+'%')+'</p>'+
@@ -705,3 +711,86 @@ function renderStudy(r){
  if(!r.rows.some(a=>a.scope==='sku')&&r.rows.some(a=>a.scope==='shop'))$('studyScope').value='shop'
  draw()
 }
+
+/* ── Удобства интерфейса (общие для программ Ozon) ──
+   1) шапка длинной таблицы остаётся на экране при прокрутке страницы;
+   2) длинное пояснение под заголовком карточки — первая фраза и «?» (по нажатию — весь текст). */
+window.UIX_TABLES = ".scroll > table"; window.UIX_BARS = ".picker"; window.UIX_FOLD = "#result article > p, #result p > small, #result .notice small, #studyBack > p";
+(function () {
+  const topH = () => {
+    let h = 0;
+    for (const el of document.querySelectorAll(window.UIX_BARS || ".top, header.top, .topbar")) {
+      const cs = getComputedStyle(el), r = el.getBoundingClientRect();
+      // закреплённая полоса считается, только когда она и правда прижата к верху экрана
+      if ((cs.position === "sticky" || cs.position === "fixed") && r.height && r.top <= (parseFloat(cs.top) || 0) + 1) h = Math.max(h, r.bottom);
+    }
+    return Math.max(0, h);
+  };
+  let queued = false;
+  function stick() {
+    queued = false;
+    const off = topH();
+    for (const t of document.querySelectorAll(window.UIX_TABLES || "table.grid")) {
+      const head = t.tHead;
+      if (!head || !t.offsetParent) continue;
+      const box = t.parentElement;      // таблица в своей прокрутке по высоте — там шапка уже своя
+      if (box && box.clientHeight + 2 < t.offsetHeight && getComputedStyle(box).overflowY !== "visible") continue;
+      const r = t.getBoundingClientRect(), hh = head.getBoundingClientRect().height;
+      const tall = r.height > hh * 6 && r.height > 320;
+      const y = tall ? Math.min(Math.max(0, off - r.top), r.height - hh * 3) : 0;
+      if (y > 0) {
+        head.classList.add("stuck");
+        head.style.transform = "translateY(" + y + "px)";
+      } else if (head.classList.contains("stuck")) {
+        head.classList.remove("stuck");
+        head.style.transform = "";
+      }
+    }
+  }
+  const later = () => { if (!queued) { queued = true; requestAnimationFrame(stick); } };
+  addEventListener("scroll", later, { passive: true });
+  addEventListener("resize", later);
+  document.addEventListener("click", () => setTimeout(later, 50), true);
+
+  const LIMIT = 120;
+  function firstSentence(s) {
+    const m = s.match(/^(.{20,}?[.!?])\s+(?=[А-ЯЁA-Z«(])/);
+    return m && m[1].length < s.length - 15 ? m[1] : null;
+  }
+  function fold(p) {
+    if (p.dataset.fold || p.id || p.children.length) return;
+    const full = p.textContent.trim();
+    if (full.length <= LIMIT) return;
+    const first = firstSentence(full);
+    if (!first) return;
+    p.dataset.fold = "1";
+    p.textContent = "";
+    const short = document.createElement("span");
+    short.textContent = first;
+    const rest = document.createElement("span");
+    rest.className = "fold-rest";
+    rest.textContent = " " + full.slice(first.length).trim();
+    rest.hidden = true;
+    const q = document.createElement("button");
+    q.type = "button";
+    q.className = "fold-q";
+    q.textContent = "?";
+    q.title = "Подробнее";
+    q.setAttribute("aria-expanded", "false");
+    q.onclick = (e) => {
+      e.preventDefault(); e.stopPropagation();
+      rest.hidden = !rest.hidden;
+      q.textContent = rest.hidden ? "?" : "×";
+      q.title = rest.hidden ? "Подробнее" : "Свернуть";
+      q.setAttribute("aria-expanded", String(!rest.hidden));
+    };
+    p.append(short, rest, " ", q);
+  }
+  function foldAll() { document.querySelectorAll(window.UIX_FOLD || "p.sub, .card-h p").forEach(fold); }
+  let foldQueued = false;
+  const foldLater = () => { if (!foldQueued) { foldQueued = true; setTimeout(() => { foldQueued = false; foldAll(); later(); }, 60); } };
+  function start() { foldAll(); new MutationObserver(foldLater).observe(document.body, { childList: true, subtree: true }); }
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", start); else start();
+  window.uixFold = foldAll;
+  window.uixStick = later;
+})();

@@ -78,3 +78,12 @@ th{text-align:left;color:#58647b;font-weight:600;border-bottom:1px solid #dfe4ee
 #researchView .scroll{max-height:480px;overflow:auto}
 #researchView th{position:sticky;top:0;background:#f2f6f8;z-index:1}
 #researchView h3{margin:18px 0 8px}
+
+/* Исследование: название события не переносится на 3 строки */
+#researchView td:first-child{min-width:190px}
+#researchView .studyLink{white-space:normal}
+#researchView .toggle input{display:inline;width:auto;margin:0}
+/* «?» у длинных пояснений и закреплённая шапка длинных таблиц */
+thead.stuck{position:relative;z-index:3}thead.stuck th{background:#fff;box-shadow:0 1px 0 #dfe4ee}
+.fold-q{display:inline-flex;align-items:center;justify-content:center;width:18px;height:18px;padding:0;margin-left:2px;border:0;border-radius:50%;background:#e8ecf5;color:#58647b;font:600 11px/1 inherit;cursor:pointer;vertical-align:1px}
+.fold-q:hover{background:#dfe4ee;color:#171d2c}
