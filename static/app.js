@@ -101,15 +101,17 @@ load()
 const signed=v=>(v>0?'+':'')+fmt(v)
 // Выбор групп и товаров хранится в браузере отдельно для демо и своих данных.
 const store=JSON.parse(localStorage.getItem('ozonml-ui')||'{}')
-const fresh=()=>({groups:[],skus:[],feature:null,sku:null,report:null,mode:'advice',window:3,focus:'',v09:1,batches:false})
+const fresh=()=>({groups:[],skus:[],feature:null,sku:null,report:null,mode:'advice',window:3,focus:'',v09:1,batches:true,v0181:1})
 // Недостающие поля сохранённого выбора (из старых версий) берутся по умолчанию.
-const view=()=>{const k=demo?'demo':'real',v=store[k]??=fresh();for(const[f,d]of Object.entries(fresh()))if(!(f in v))v[f]=f==='v09'?0:d;return v}
+const view=()=>{const k=demo?'demo':'real',v=store[k]??=fresh();for(const[f,d]of Object.entries(fresh()))if(!(f in v))v[f]=['v09','v0181'].includes(f)?0:d;return v}
 const remember=()=>localStorage.setItem('ozonml-ui',JSON.stringify(store))
 let token=0,pending,current=null,drawChange=()=>{}
 function setupSelection(d){
  const ui=view()
  // С 0.9.0 главный экран — «Что сделать».
  if(!ui.v09){ui.mode='research';ui.v09=1;remember()}
+ // С 0.18.1 по умолчанию — все товары, вместе с партиями.
+ if(!ui.v0181){ui.batches=true;ui.v0181=1;remember()}
  const shops=[...new Set(d.catalog.map(i=>i.shop))]
  if(!shops.length){$('bars').textContent='Нет строк проверки. Обучите модель заново.';return}
  if(!shops.includes(ui.shop))Object.assign(ui,{shop:shops[0],groups:[],skus:[]})
