@@ -8,6 +8,34 @@ async function api(path,obj){
  if(!r.ok)throw Error(value.error||'Ошибка запроса')
  return value
 }
+// ===== Единая шкала прогресса — одинаковая во всех программах Ozon (стили .pg в style.css) =====
+// pgHtml({title, text, pct, elapsed, left, note, state, flat, stop}): pct — 0…100 или null (неизвестно: бегущая полоса);
+// elapsed/left — секунды; state — "ok" | "err"; note — строка под полосой вместо «прошло…»; stop — HTML ссылки «Остановить».
+const pgClock = (s) => { s = Math.max(0, Math.round(s || 0)); const h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60, x = s % 60; return (h ? h + ":" + String(m).padStart(2, "0") : m) + ":" + String(x).padStart(2, "0"); };
+const pgEsc = (s) => String(s == null ? "" : s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+function pgHtml(o) {
+  const known = o.pct != null && o.pct > 0 || o.state === "ok";
+  const pct = o.state === "ok" ? 100 : Math.max(0, Math.min(100, o.pct || 0));
+  const t = o.note != null ? o.note : o.elapsed == null ? "" : o.state === "ok" ? "заняло " + pgClock(o.elapsed)
+    : "прошло " + pgClock(o.elapsed) + (o.state === "err" ? "" : o.left != null && known ? " · осталось ~" + pgClock(o.left) : known && o.elapsed > 3 && pct >= 3 ? " · осталось ~" + pgClock(o.elapsed * (100 - pct) / pct) : "");   // ошибка — без «осталось»
+  return `<div class="pg${o.flat ? " flat" : ""}${o.state ? " " + o.state : ""}" role="progressbar" aria-valuemin="0" aria-valuemax="100"${known ? ` aria-valuenow="${Math.floor(pct)}"` : ""}>
+    <div class="pg-h"><b>${pgEsc(o.title || "Работаю")}</b><span>${pgEsc(o.text || "")}</span>${known ? `<b class="pg-pct">${Math.floor(pct)}%</b>` : ""}${o.stop || ""}</div>
+    <div class="pg-bar${known ? "" : " indet"}"><i style="width:${known ? Math.max(1.5, pct).toFixed(1) : 34}%"></i></div>${t ? `<div class="pg-t">${pgEsc(t)}</div>` : ""}</div>`;
+}
+// pgWait(el, title, promise, text): ожидание одного ответа без счёта. Шкала появляется через 0,4 с (быстрый ответ — без мигания),
+// «прошло» идёт каждую секунду. Возвращает результат promise; содержимое el после — забота вызывающего.
+async function pgWait(el, title, promise, text) {
+  const el0 = typeof el === "string" ? document.querySelector(el) : el;
+  const t0 = Date.now();
+  const draw = () => {
+    if (!el0) return;
+    const h = pgHtml({ title, text, pct: null, elapsed: (Date.now() - t0) / 1000, flat: true });
+    el0.innerHTML = el0.tagName === "TABLE" ? `<tbody><tr><td>${h}</td></tr></tbody>` : h;      // в таблице — строкой
+  };
+  const show = setTimeout(draw, 400), tick = setInterval(() => { if (Date.now() - t0 > 400) draw(); }, 1000);
+  try { return await promise; } finally { clearTimeout(show); clearInterval(tick); }
+}
+// ===== конец единой шкалы =====
 const fmt=x=>Number(x).toLocaleString('ru',{maximumFractionDigits:2})
 const names={vol_down_gap:'Разница цены с меньшим объёмом, ₽',vol_up_gap:'Разница цены с большим объёмом, ₽',shop:'Магазин',sku:'Товар',group_key:'Группа',category:'Категория',color_index_eod:'Цвет индекса',price:'Последняя известная цена, ₽',delta:'Изменение цены, %',ratio:'Цена к первой продаже',age:'День партии',since_first:'Дней с первой продажи',weekday:'День недели (пн = 0)',cancel:'Доля отмен ранее',premium:'Доля Premium ранее',bank:'Доля карт Ozon ранее',lag:'Скидка вчера, %',recent:'Скидка магазина за 28 дней',curve:'Скидка по возрасту партии',idx_ozon_value_eod:'Индекс цены',idx_external_value_eod:'Индекс к другим площадкам',comp_ozon_gap:'Цена к мин. конкуренту на Ozon, %',comp_external_gap:'Цена к мин. конкуренту на других площадках, %',comp_ozon_change:'Мин. цена конкурента на Ozon за сутки, %',comp_external_change:'Мин. цена конкурента на других площадках за сутки, %',ozon_actions:'Акции',stock_available:'Остаток, шт.',stock_clusters:'Кластеры с остатком',ads_expense:'Реклама, ₽',drr_total:'ДРР',position_category:'Позиция',hits_view:'Показы',conv_tocart:'Конверсия',shop_review_avg:'Рейтинг магазина',content_rating:'Контент-рейтинг карточки',product_rating:'Оценка товара',product_reviews:'Отзывов на товар',product_reviews_new:'Новых отзывов за день',local_index:'Локальность',before_action:'До старта акции (1 = да)',presale_days:'Дней продаж до акции',action_days:'Дней подряд в акции',boost:'Буст акции, %',action_share:'Доля продаж по акции ранее',multi:'Доля заказов из нескольких товаров ранее',month_day:'День месяца',curve_jump:'Скачок кривой партии за сутки, п. п.',lag_gap:'Скидка вчера минус кривая вчера, п. п.',old_ratio:'Цена к зачёркнутой',min_ratio:'Цена к минимальной',ads_expense_cpc:'Реклама за клики, ₽',ads_expense_cpo:'Реклама за заказы, ₽',auto_action_enabled_eod:'Автоакции включены',curve_prev:'Кривая партии вчера',background:'Фон Озона: другие товары магазина в тот же день, %',sale:'Распродажа Озона (1 = да)',ozon_actions_eod:'Акции',shop_ads_1:'Расход магазина на рекламу вчера к среднему',shop_ads_3:'Расход магазина 3 дня назад к среднему',shop_ads_7:'Расход магазина 7 дней назад к среднему',shop_ads_10:'Расход магазина 10 дней назад к среднему',shop_ads_14:'Расход магазина 14 дней назад к среднему',shop_ads_21:'Расход магазина 21 день назад к среднему',shop_gap_prev:'Скидка магазина вчера минус средняя за предыдущие 28 дней, п. п.',shop_ads_sum10:'Расход магазина за 10 дней к 10 дням до них'}
 const events={seller_price:'смены цены',buyer_price:'смены цены покупателя',action_in:'входа в акцию',action_out:'выхода из акции',auto_action:'автоакции',price_index:'изменения индекса',cluster_in:'появления в кластере',cluster_out:'ухода из кластера',stock_low:'низкого остатка',ad_campaign:'смены кампании',ad_bid:'смены ставки',card_fail:'сбоя карточки',returns_unchecked:'непроверенных возвратов',cluster_refused:'отказа кластера',clearance:'распродажи',price_reason:'ручной смены цены',other:'ручного события'}
@@ -176,13 +204,13 @@ async function refresh(){
  try{
   if(ui.mode==='research'){
    $('fillBox').parentElement.hidden=true
-   $('researchView').innerHTML='<article>Загружаю исследование…</article>'
-   const report=await api('research',{demo,shop:ui.shop,groups:ui.groups,skus:ui.skus})
+   $('researchView').innerHTML='<article id="researchWait"></article>'
+   const report=await pgWait($('researchWait'),'Загружаю исследование',api('research',{demo,shop:ui.shop,groups:ui.groups,skus:ui.skus}),shopName(ui.shop))
    if(mine===token)renderStudy(report)
    return
   }
   $('fillBox').parentElement.hidden=false
-  const r=await api('explore',{demo,shop:ui.shop,groups:ui.groups,skus:ui.skus,feature:ui.feature})
+  const r=await pgWait($('bars'),'Считаю вклад факторов',api('explore',{demo,shop:ui.shop,groups:ui.groups,skus:ui.skus,feature:ui.feature}),shopName(ui.shop))
   if(mine!==token)return
   current=r
   const n=ui.groups.length+ui.skus.length
@@ -192,8 +220,8 @@ async function refresh(){
   renderDetails(r)
   drawFill(r.fill||[])
   if(ui.mode==='explain'){
-   $('explainView').innerHTML='<article><p>Считаю…</p></article>'
-   const x=await api('explain',{demo,shop:ui.shop,groups:ui.groups,skus:ui.skus,window:ui.window,batches:!!ui.batches})
+   $('explainView').innerHTML='<article id="explainWait"></article>'
+   const x=await pgWait($('explainWait'),'Считаю, что повлияло',api('explain',{demo,shop:ui.shop,groups:ui.groups,skus:ui.skus,window:ui.window,batches:!!ui.batches}),shopName(ui.shop))
    if(mine===token)renderExplain(x)
    if(ui.skus.length){
     const r=await api('ads',{demo,shop:ui.shop,groups:[],skus:ui.skus})
@@ -201,22 +229,22 @@ async function refresh(){
    }
   }
   if(ui.mode==='ads'){
-   $('adsView').innerHTML='<article><p>Считаю…</p></article>'
-   const r=await api('ads',{demo,shop:ui.shop,groups:ui.groups,skus:ui.skus})
+   $('adsView').innerHTML='<article id="adsWait"></article>'
+   const r=await pgWait($('adsWait'),'Считаю рекламу',api('ads',{demo,shop:ui.shop,groups:ui.groups,skus:ui.skus}),shopName(ui.shop))
    if(mine===token)renderAds(r)
   }
   if(ui.mode==='forecast'){
    api('ads',{demo,shop:ui.shop,groups:[],skus:[]}).then(r=>{if(mine===token)$('adsShort').innerHTML='<article><h2>Скидки магазина и реклама</h2>'+jumpPanel(r.jumps)+adsForecast(r)+'<p><small>Подробно — во вкладке «Реклама».</small></p></article>'}).catch(e=>{$('adsShort').innerHTML=''})
   }
   if(ui.mode==='advice'){
-   $('adviceView').innerHTML='<article><p>Считаю…</p></article>'
-   const a=await api('advice',{demo,shop:ui.shop,groups:ui.groups,skus:ui.skus})
+   $('adviceView').innerHTML='<article id="adviceWait"></article>'
+   const a=await pgWait($('adviceWait'),'Подбираю советы',api('advice',{demo,shop:ui.shop,groups:ui.groups,skus:ui.skus}),shopName(ui.shop))
    if(mine===token)renderAdvice(a)
    api('price',{demo,shop:ui.shop,groups:[],skus:[]}).then(p=>{if(mine===token)$('adviceView').insertAdjacentHTML('beforeend',priceLevers(p))}).catch(()=>{})
   }
   if(ui.mode==='price'){
-   $('priceView').innerHTML='<article><p>Считаю…</p></article>'
-   const p=await api('price',{demo,shop:ui.shop,groups:ui.groups,skus:ui.skus})
+   $('priceView').innerHTML='<article id="priceWait"></article>'
+   const p=await pgWait($('priceWait'),'Считаю «Цена → скидка»',api('price',{demo,shop:ui.shop,groups:ui.groups,skus:ui.skus}),shopName(ui.shop))
    if(mine===token)renderPrice(p)
   }
  }catch(e){if(mine===token){$('scope').textContent=e.message;if(ui.mode!=='forecast')$(ui.mode+'View').innerHTML='<article><p>'+esc(e.message)+'</p></article>'}}
@@ -292,10 +320,10 @@ function drawFeatures(){
 }
 async function downloadReport(state){
  const ui=view(),features=chosenFeatures(),note=$(state)
- note.textContent='Готовлю…'
+ note.textContent=''
  try{
-  const r=await fetch('/api/report',{method:'POST',headers:{'X-Ozon-ML':'1'},body:JSON.stringify({demo,shop:ui.shop,groups:ui.groups,skus:ui.skus,features,window:ui.window,batches:!!ui.batches,
-   labels:Object.fromEntries(current.items.map(i=>[i.feature,label(i.feature)])),separate:$('separate').checked,together:$('together').checked})})
+  const r=await pgWait(note,'Готовлю отчёт',fetch('/api/report',{method:'POST',headers:{'X-Ozon-ML':'1'},body:JSON.stringify({demo,shop:ui.shop,groups:ui.groups,skus:ui.skus,features,window:ui.window,batches:!!ui.batches,
+   labels:Object.fromEntries(current.items.map(i=>[i.feature,label(i.feature)])),separate:$('separate').checked,together:$('together').checked})}))
   if(!r.ok)throw Error((await r.json()).error||'Ошибка запроса')
   const a=document.createElement('a')
   a.href=URL.createObjectURL(await r.blob())
@@ -592,7 +620,8 @@ function drawProgress(){
  const left=live.done?0:live.known&&live.left!=null?live.left-eta+Math.max(eta-since,eta*.1):shown>8?elapsed*(100-shown)/shown:null
  const slow=!live.done&&eta>0&&since>2*eta+10
  $('pBar').style.width=shown.toFixed(1)+'%'
- $('pBar').classList.toggle('fail',!!live.done&&live.stage.startsWith('Расчёт не удался'))
+ $('progress').classList.toggle('err',!!live.done&&live.stage.startsWith('Расчёт не удался'))
+ $('progress').classList.toggle('ok',!!live.done&&!live.stage.startsWith('Расчёт не удался'))
  $('pPct').textContent=Math.floor(shown)+'%'
  $('pStage').textContent=(live.source==='demo'?'Демо · ':'')+live.stage
  $('progress').setAttribute('aria-valuenow',Math.floor(shown))

@@ -48,15 +48,29 @@ th{text-align:left;color:#58647b;font-weight:600;border-bottom:1px solid #dfe4ee
 .help{padding-left:18px;margin:8px 0}.help li{margin:6px 0}#appBox .row{gap:8px}
 @media(display-mode:standalone){header{padding-top:env(safe-area-inset-top)}}
 @media(max-width:620px){#install{flex:1 1 100%;order:-1}}
-.progress{background:white;border-radius:16px;padding:14px 18px;margin:12px 0;box-shadow:0 2px 6px #12204207}
-.progress .row{flex-wrap:nowrap}.progress #pStage{color:#171d2c;font-weight:600}.progress #pPct{font-variant-numeric:tabular-nums;font-weight:600;color:#086c56}
-.bar{height:10px;background:#e8ecf3;border-radius:6px;overflow:hidden;margin:8px 0 6px}
-.bar>div{height:100%;width:0;border-radius:6px;transition:width .25s linear;
- background:linear-gradient(90deg,#087960,#14a383,#087960);background-size:200% 100%;animation:flow 1.4s linear infinite}
-.bar>div.fail{background:#c2683c;animation:none}
-@keyframes flow{from{background-position:200% 0}to{background-position:0 0}}
-@media(prefers-reduced-motion:reduce){.bar>div{animation:none;transition:none}}
-@media(max-width:620px){.progress{border-radius:12px;padding:12px 13px}}
+/* ===== Единая шкала прогресса — одинаковая во всех программах Ozon (Поставки, Статистика, Аналитика, Характеристики) =====
+   .pg — карточка: заголовок «что делаю · подробность · NN%», полоса, «прошло · осталось ~». .pg.flat — без рамки (внутри карточки).
+   Цвет — акцент программы: --pg-accent в :root (нет — синий Озона). Полоса без процентов (.indet) — бегущая: работа идёт, сколько осталось, неизвестно. .ok — готово, .err — ошибка. */
+.pg { --pg: var(--pg-accent, #005bff); background: #fff; border: 1px solid #e3e6ee; border-radius: 12px; padding: 10px 14px; margin: 8px 0; text-align: left; }
+.pg.flat { background: none; border: 0; border-radius: 0; padding: 0; }
+.pg-h { display: flex; gap: 10px; align-items: baseline; font-size: 13.5px; line-height: 1.35; }
+.pg-h > b:first-child { font-weight: 600; color: #1a1d24; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 60%; }
+.pg-h > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #5d6475; }
+.pg-pct { margin-left: auto; font-variant-numeric: tabular-nums; font-weight: 600; color: var(--pg); }
+.pg-bar { position: relative; height: 8px; border-radius: 999px; background: #e8ecf3; overflow: hidden; margin: 7px 0 5px; }
+.pg-bar > i { display: block; height: 100%; border-radius: inherit; background: var(--pg); transition: width .6s linear; }
+.pg-bar.indet > i { position: absolute; left: 0; top: 0; width: 34% !important; animation: pg-run 1.4s ease-in-out infinite; }
+.pg.ok .pg-bar > i { background: #1a9b5b; } .pg.ok .pg-pct { color: #1a9b5b; }
+.pg.err .pg-bar > i { background: #d64545; } .pg.err .pg-pct { color: #d64545; }
+.pg-t { font-size: 12px; color: #7a8191; font-variant-numeric: tabular-nums; }
+.pg-x { margin-left: 8px; font-size: 12px; color: #5d6475; cursor: pointer; text-decoration: underline; }
+@keyframes pg-run { from { transform: translateX(-100%); } to { transform: translateX(300%); } }
+@media (prefers-reduced-motion: reduce) { .pg-bar > i { transition: none; } .pg-bar.indet > i { animation: none; width: 100% !important; opacity: .35; } }
+@media (max-width: 620px) { .pg { padding: 9px 11px; } .pg-h { flex-wrap: wrap; } .pg-h > span { flex-basis: 100%; order: 3; white-space: normal; } }
+/* ===== конец единой шкалы ===== */
+:root{--pg-accent:#087960}   /* Аналитика — зелёная, как вся программа */
+#progress.pg{margin:12px 0}
+
 /* «Что сделать»: советы с полосой уверенности слева. */
 .rec{border-left:4px solid #c9d1e0;padding:8px 10px;margin:8px 0;background:#fafbfd;border-radius:0 8px 8px 0}
 .rec.high{border-color:#08755e}.rec.medium{border-color:#d9a21b}.rec.low{border-color:#c9d1e0}
