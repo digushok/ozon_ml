@@ -3,8 +3,11 @@ const esc=x=>String(x??'—').replaceAll('&','&amp;').replaceAll('<','&lt;').rep
 let demo=false,timer,data,rendered
 const form=document.querySelector('form')
 async function api(path,obj){
- const r=await fetch('/api/'+path,obj?{method:'POST',headers:{'X-Ozon-ML':'1'},body:JSON.stringify(obj)}:{})
- const value=await r.json()
+ let r,value
+ try{r=await fetch('/api/'+path,obj?{method:'POST',headers:{'X-Ozon-ML':'1'},body:JSON.stringify(obj)}:{})}
+ catch{throw Error('Нет связи с сервером')}
+ // Пустой ответ или страница вместо данных: сервер перезапускается или занят (отвечает прокси).
+ try{value=await r.json()}catch{throw Error('Сервер не ответил'+(r.ok?'':' (код '+r.status+')'))}
  if(!r.ok)throw Error(value.error||'Ошибка запроса')
  return value
 }
@@ -95,10 +98,24 @@ function report(d){
  }
  setupSelection(d)
 }
+// Опрос сервера. Неудачный ответ его не останавливает: повтор через 2, 4, 8, дальше каждые 10 с, пока сервер не ответит.
+let loads=0,fails=0
 async function load(){
  clearTimeout(timer)
+ const mine=++loads
+ let d
+ try{d=await api(demo?'demo':'state')}
+ catch(e){
+  if(mine!==loads)return
+  $('error').textContent=e.message+'. Повторяю сам, расчёт на сервере от этого не останавливается.'
+  timer=setTimeout(load,Math.min(10000,2000*2**fails++))
+  return
+ }
+ if(mine!==loads)return        // уже отправлен более новый запрос
+ if(fails){fails=0;$('error').textContent=''}
+ if(d.busy)timer=setTimeout(load,1000)
  try{
- const d=data=await api(demo?'demo':'state')
+ data=d
  $('version').textContent='v'+d.version
  $('status').textContent=(demo?'Демо · вымышленные заказы · ':'')+(d.busy?'Идёт расчёт… · ':'')+d.status
  $('run').disabled=$('demo').disabled=d.busy
@@ -109,12 +126,11 @@ async function load(){
  if(key!==rendered){rendered=key;report(d)}
  if(d.runs[0]?.status==='error' && (d.runs[0].source==='demo')===demo)$('error').textContent='Последний расчёт не удался. См. журнал.'
  liveProgress(d)
- if(d.busy)timer=setTimeout(load,1000)
  }catch(e){$('error').textContent=e.message}
 }
 async function post(path,obj){
  $('error').textContent=''
- try{await api(path,obj);await load();return true}catch(e){$('error').textContent=e.message}
+ try{await api(path,obj);await load();return true}catch(e){$('error').textContent=e.message;load()}   // ответ потерялся, а расчёт мог начаться
 }
 document.querySelectorAll('nav button').forEach(btn=>btn.onclick=()=>{
  document.querySelectorAll('section').forEach(el=>el.hidden=el.id!==btn.dataset.tab)
