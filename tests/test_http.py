@@ -24,7 +24,7 @@ class HttpTest(unittest.TestCase):
                     with urlopen(req,timeout=15) as response:
                         return response.read()
                 try:
-                    for path in ["/","/app.js","/adalerts.js","/style.css","/api/ping","/sw.js","/favicon.ico","/?mode=explain","/?mode=advice","/?mode=ads",
+                    for path in ["/","/app.js","/adalerts.js","/style.css","/strict.css","/webfonts/inter-cyrillic-400-normal.woff2","/api/ping","/sw.js","/favicon.ico","/?mode=explain","/?mode=advice","/?mode=ads",
                                  "/icons/icon-192.png","/icons/icon-512.png","/icons/maskable-512.png","/apple-touch-icon.png"]:
                         self.assertTrue(call(path),path)
                     self.assertEqual(json.loads(call("/api/ad_alerts")),{"alerts":[],"ui_url":None})

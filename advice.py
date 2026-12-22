@@ -15,9 +15,10 @@ CREATE TABLE IF NOT EXISTS ml_batches(run_id INTEGER,shop TEXT,grp TEXT,category
 # Рейтинг магазина — рычаг: продавец поднимает его сервисом, сроками и ответами на отзывы.
 LEVERS = {
     "price": ["price", "delta", "ratio", "old_ratio", "min_ratio", "idx_ozon_value_eod", "idx_external_value_eod",
-              "color_index_eod", "comp_ozon_gap", "comp_external_gap", "vol_down_gap", "vol_up_gap"],
+              "color_index_eod", "comp_ozon_gap", "comp_external_gap", "comp_wb_gap", "promo_ratio",
+              "pricing_strategy", "vol_down_gap", "vol_up_gap"],
     "actions": ["ozon_actions", "action_days", "boost", "auto_action_enabled_eod", "action_share", "before_action",
-                "presale_days"],
+                "presale_days", "elastic_boost", "seller_actions_count_eod"],
     "ads": ["ads_expense_cpc", "ads_expense_cpo", "drr_total", "ads_expense"],
     "stock": ["stock_available", "stock_clusters", "local_index"],
     "card": ["content_rating", "product_rating", "product_reviews", "product_reviews_new"],
@@ -64,7 +65,7 @@ def reprice(row, m, hist):
     for c in ("old_ratio", "min_ratio"):
         if c in r:
             r[c] = r[c]/m
-    for c in ("delta", "comp_ozon_gap", "comp_external_gap"):
+    for c in ("delta", "comp_ozon_gap", "comp_external_gap", "comp_wb_gap"):
         if c in r:
             r[c] = 100*((1+r[c]/100)*m-1)
     if "color_index_eod" in r and "idx_ozon_value_eod" in r:
@@ -107,7 +108,7 @@ def lever_rows(row, hist, train, cols):
         mh, mt = (hist.ozon_actions > 0, train.ozon_actions > 0) if on else (hist.ozon_actions <= 0, train.ozon_actions <= 0)
         new = {}
         for c in LEVERS["actions"]:
-            if c in cols and c in train and c not in ("before_action", "presale_days"):
+            if c in cols and c in train and c not in ("before_action", "presale_days", "seller_actions_count_eod"):
                 v = typical(hist, train, c, mh, mt)
                 if v is not None:
                     new[c] = v
@@ -255,7 +256,7 @@ def event_for(lever, key, m=None):
 
 def check(delta, place, kind_, sign, own, pooled, names):
     """Уверенность: высокая — знак совпадает с ≥5 чистыми случаями и случаи согласны между собой (≥70% за);
-    средняя — совпадает, случаев меньше; низкая — только модель, расхождение, разнобой случаев или вне опыта товара."""
+    средняя — совпадает, случаев 3–4; низкая — только модель, расхождение, разнобой случаев или вне опыта товара."""
     if kind_ is None:
         return "low", "Событий для проверки нет — только оценка модели."
     use, where_ = own.get(kind_), "этого товара"
@@ -276,6 +277,8 @@ def check(delta, place, kind_, sign, own, pooled, names):
         return "low", text + " — расходится с моделью."
     if pro < AGREE*use["cases"]:
         return "low", text + " — случаи противоречат друг другу."
+    if use["cases"] < MIN_CASES:
+        return "low", text + " — случаев мало, нужно не меньше " + str(MIN_CASES) + "."
     if place != "product":
         return "low", text + ", но такого значения у товара не было."
     return ("high" if use["cases"] >= 5 else "medium"), text + "."
@@ -283,6 +286,7 @@ def check(delta, place, kind_, sign, own, pooled, names):
 
 RANK = {"high": 0, "medium": 1, "low": 2}
 AGREE = .7
+MIN_CASES = 3   # по 1–2 случаям выводов не делаем
 MIN_LEVER_DAYS = 28
 KEEP = {"actions": {"action_out": "Не выходить из акций Озона"}, "ads": {"ads_down": "Не сокращать рекламу"}}
 
@@ -348,15 +352,19 @@ def advise(db, run, shop, picked, summary, event_name, cases):
                 conf, why = check(best["delta"], best["place"], ev, sign, own, pooled, event_name)
                 recs.append(judge(dict(lever="price", title=("Снизить" if best["m"] < 1 else "Поднять") + " цену на " + pct(best["m"]) +
                                        " (до " + f"{best['price']:,.0f}".replace(",", " ") + " ₽)", disc=best["disc"],
-                                       delta=best["delta"], buyer=best["buyer"], confidence=conf, why=why, place=best["place"]),
+                                       delta=best["delta"], buyer=best["buyer"], confidence=conf, why=why, place=best["place"], m=best["m"]),
                                   price_days, history, rating))
-            ups = [s for s in steps if s["m"] > 1 and s["delta"] > -MIN_GAIN and s["place"] != "none"]
+            ups = []
+            for s in sorted((s for s in steps if s["m"] > 1), key=lambda s: s["m"]):
+                if s["delta"] <= -MIN_GAIN or s["place"] == "none":
+                    break      # меньший шаг уже снижает скидку — больший не советуем
+                ups.append(s)
             if ups:
                 up = max(ups, key=lambda s: s["m"])
                 recs.append(judge(dict(lever="price", title="Цену можно поднять на " + pct(up["m"]) + ": скидка Озона почти не меняется",
                                        disc=up["disc"], delta=up["delta"], buyer=up["buyer"], confidence="low",
                                        why="Модель не видит заметного снижения скидки при такой цене. Проверьте на одном товаре.",
-                                       place=up["place"], info=1), price_days, history, rating))
+                                       place=up["place"], info=1, m=up["m"]), price_days, history, rating))
             if all(abs(s["delta"]) < MIN_GAIN for s in steps):
                 quiet.append("price")
         by = {}

@@ -71,11 +71,13 @@ class AdviceTest(unittest.TestCase):
             self.assertGreater(steps[.9]["disc"], steps[1.1]["disc"])
             self.assertAlmostEqual(steps[.95]["price"], p["price"]*.95)
             self.assertAlmostEqual(steps[.95]["buyer"], p["price"]*.95*(1-steps[.95]["disc"]/100))
-            top = p["recs"][0]
+            # В демо только 2 чистых снижения цены: по 1–2 случаям это гипотеза, а не совет.
+            self.assertFalse([c for c in p["recs"] if c["lever"] == "price"])
+            top = p["ideas"][0]
             self.assertEqual(top["lever"], "price")
             self.assertTrue(top["title"].startswith("Снизить цену"))
             self.assertGreaterEqual(top["delta"], advice.MIN_GAIN)
-            self.assertIn(top["confidence"], ("high", "medium"))
+            self.assertEqual(top["confidence"], "low")
             self.assertIn("было связано", top["why"])
 
     def test_shop_rating_is_lever_without_effect(self):
@@ -127,7 +129,9 @@ class AdviceTest(unittest.TestCase):
         many = {"price_down": dict(cases=6, median=1.5)}
         few = {"price_down": dict(cases=2, median=1.5)}
         self.assertEqual(advice.check(2., "product", "price_down", 1, many, {}, names)[0], "high")
-        self.assertEqual(advice.check(2., "product", "price_down", 1, few, {}, names)[0], "medium")
+        self.assertEqual(advice.check(2., "product", "price_down", 1, few, {}, names)[0], "low")
+        three = {"price_down": dict(cases=3, median=1.5)}
+        self.assertEqual(advice.check(2., "product", "price_down", 1, three, {}, names)[0], "medium")
         self.assertEqual(advice.check(2., "model", "price_down", 1, many, {}, names)[0], "low")
         self.assertEqual(advice.check(-2., "product", "price_down", 1, many, {}, names)[0], "low")
         self.assertEqual(advice.check(2., "product", None, 1, many, {}, names)[0], "low")
@@ -156,7 +160,7 @@ class AdviceTest(unittest.TestCase):
     def test_report(self):
         with app.local() as db:
             text = details.report(db, 1, "Северный", [], ["201"], [], {}, title="t")
-        self.assertIn("Что сделать: совет;Северный;", text)
+        self.assertIn("Что сделать: гипотеза;Северный;", text)
         self.assertIn("Что если: цена;", text)
         self.assertIn("Партии;", text)
         self.assertNotIn("Что сделать: совет;Северный;Флешки", text)

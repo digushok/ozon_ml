@@ -1,6 +1,6 @@
 """Синтетические данные, типы полей из словаря ozon_data."""
 import math
-from datetime import timedelta
+from datetime import date, timedelta
 from random import Random
 
 from features import DEFAULT_SALES, sale_days
@@ -280,7 +280,15 @@ CREATE TABLE mart_daily_sku(
   "profit_margin" REAL,
   "snapshots" INTEGER,
   "snapshot_missed" INTEGER,
-  "collected_at" TEXT);
+  "collected_at" TEXT,
+  "comp_wb_median" REAL,
+  "comp_wb_gap_median" REAL,
+  "elastic_boost" INTEGER,
+  "pricing_strategy" TEXT);
+CREATE TABLE hist_accrual(
+  "shop" TEXT, "date_msk" TEXT, "accrual_id" INTEGER, "unit_number" TEXT, "sku" INTEGER, "quantity" REAL,
+  "line" TEXT, "kind" TEXT, "amount" REAL);
+CREATE TABLE dim_cost("shop" TEXT, "sku" INTEGER, "cost" REAL);
 CREATE TABLE events(
   "shop" TEXT,
   "event_key" TEXT,
@@ -523,12 +531,37 @@ def generate(db, today, days=154):
                                   VALUES(?,?,?,'sku','action_in')""",(shop,sku,day))
     cards(db, today, first, sales)
     supplies(db, today)
+    accruals(db, today)
+    db.execute("""UPDATE mart_daily_sku SET price_eod=seller_price_eod,seller_actions_count_eod=0,elastic_boost=0,
+                  pricing_strategy='none',comp_wb_median=3300+500*(sku-201) WHERE sku>200""")
     db.execute("""INSERT INTO discount_curve(shop,level,group_key,date_msk,day_n,units,ozon_disc_median)
         SELECT i.shop,'group',g.group_key,i.date_msk,
         julianday(i.date_msk)-julianday(b.start_date),sum(quantity),
         avg(100*(1-customer_price/price)) FROM hist_posting_item i JOIN sku_groups g USING(shop,sku)
         JOIN discount_batch b USING(shop,group_key) GROUP BY i.shop,g.group_key,i.date_msk""")
     db.commit()
+
+
+# Себестоимость известна не у всех товаров. Скидку «Видеоняни» Озон возмещает на 90%, остальных — полностью.
+COSTS = {201: 1500, 203: 2400}
+
+
+def accruals(db, today):
+    """Начисления через 4 дня после заказа: цена покупателя, баллы за скидку, комиссия 19% и логистика 95 ₽."""
+    rows = db.execute("""SELECT shop,posting_number,sku,date_msk,price,customer_price FROM hist_posting_item
+                         WHERE sku>200 AND quantity=1""").fetchall()
+    for n, (shop, number, sku, day, price, paid) in enumerate(rows, 1):
+        when = date.fromisoformat(day)+timedelta(days=4)
+        if when >= today:
+            continue
+        back = (price-paid)*(.9 if sku == 203 else 1)
+        for kind, value in (("sale_price", paid), ("bonus", back*.8), ("coinvestment", back*.2),
+                            ("commission", -.19*(paid+back)), ("delivery_total", -95)):
+            db.execute("INSERT INTO hist_accrual VALUES(?,?,?,?,?,1,?,?,?)",
+                       (shop, str(when), n, number, sku, "p:"+str(sku)+":"+kind, kind, value))
+    for shop in ("Северный", "Южный"):
+        for sku, cost in COSTS.items():
+            db.execute("INSERT INTO dim_cost VALUES(?,?,?)", (shop, sku, cost))
 
 
 def curve(i):

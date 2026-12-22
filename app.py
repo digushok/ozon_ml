@@ -118,7 +118,7 @@ def process(db,src,run,today,cfg):
         note = " · ".join("Магазин «"+shops.get(s,s)+"» пропущен: идёт сбор в Статистике" for s in busy)
         db.execute("UPDATE ml_runs SET warning=coalesce(warning||' · ','')||? WHERE id=?",(note,run))
     # Фон Озона и дни распродаж: только для объяснения и срезов проверки, в прогноз не входят.
-    x["background"] = explain.background(x)
+    x["background"] = explain.background(x,explain.chosen(x,src,cfg))
     x["sale"] = explain.sale_column(x,cfg)
     # Проверка по неделям: 4 недели × (модель, без «Скидки вчера», без признаков магазина, другая цель).
     _,te,sh = train(db,x,cols,run,today,cfg,shop_names=details.shop_names(src))
@@ -143,6 +143,9 @@ def process(db,src,run,today,cfg):
     import supply
     supply.save(db,src,run,today)
     explain.prune(db,run,"ml_batches")
+    import money
+    money.run(db,src,run,today)
+    explain.prune(db,run,"ml_money")
     progress.stage("ads","Реклама магазина и скидки",x.shop.nunique())
     import shopads
     titles = {}
@@ -363,6 +366,8 @@ def advising(data):
         cases = [dict(r) for r in db.execute("""SELECT sku,type,effect,status FROM ml_events
                      WHERE run_id=? AND shop=? AND window=3""",(run,shop))]
         out = advice.advise(db,run,shop,details.picked(db,run,shop,groups,skus),explain.summary,explain.event_name,cases)
+        import money
+        money.attach(db,run,shop,out)
         # Главная: без товаров, которые не принимали на склад 2 месяца и больше (или дата приёмки неизвестна).
         import supply
         keep,hidden,known,cut = supply.split(db,run,shop,[p["sku"] for p in out["products"]],now().date())
@@ -455,13 +460,14 @@ def state(demo):
 
 
 # Страница, приложение для установки (манифест, service worker) и иконки.
-FILES = {"/":("index.html","text/html"),"/style.css":("style.css","text/css"),
+FILES = {"/":("index.html","text/html"),"/style.css":("style.css","text/css"),"/strict.css":("strict.css","text/css"),
          "/app.js":("app.js","text/javascript"),"/adalerts.js":("adalerts.js","text/javascript"),"/sw.js":("sw.js","text/javascript"),
          "/manifest.webmanifest":("manifest.webmanifest","application/manifest+json"),
          "/favicon.ico":("icons/favicon.ico","image/x-icon"),
          "/apple-touch-icon.png":("icons/apple-touch-icon.png","image/png"),
          **{"/icons/"+n:("icons/"+n,"image/x-icon" if n.endswith(".ico") else "image/png") for n in
-            ("icon-192.png","icon-512.png","maskable-512.png","apple-touch-icon.png","favicon.ico")}}
+            ("icon-192.png","icon-512.png","maskable-512.png","apple-touch-icon.png","favicon.ico")},
+         **{"/webfonts/"+p.name:("webfonts/"+p.name,"font/woff2") for p in (ROOT/"static"/"webfonts").glob("*.woff2")}}
 
 
 class Handler(BaseHTTPRequestHandler):

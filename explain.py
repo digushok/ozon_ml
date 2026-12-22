@@ -32,6 +32,7 @@ DEFAULT_BATCH = "карта памяти, карты памяти, карты, �
 HISTORY_DAYS = 120
 MIN_DAYS = 60
 MIN_EVENTS = 5
+MIN_BACKGROUND = .5
 WINDOWS = (3, 7)
 NOTE_EMPTY = "не собирается — модель не может его оценить"
 NOTE_FLAT = "не меняется — модель не может его оценить"
@@ -110,16 +111,30 @@ def skus(text):
     return {w.strip() for w in str(text or "").replace(";", ",").split(",") if w.strip()}
 
 
-def background(x):
-    """Фон Озона: средняя по штукам скидка всех других товаров магазина в тот же день."""
+def background(x, cards=None):
+    """Фон Озона: средняя по штукам скидка товаров на одной карточке из других групп магазина в тот же день.
+
+    Партии в фон не входят: их скидка растёт с возрастом партии, это не движение Озона. Своя группа — тоже:
+    у неё общая цена, акция и возраст, и фон забирал бы их вклад. Если таких товаров у магазина нет или они
+    продаются меньше чем в половине дней группы — фон по всем другим группам. Источник один на всю группу,
+    чтобы уровень фона не прыгал между днями. cards — {(магазин, SKU)}; None — все товары равны."""
+    shop, sku = x.shop.astype(str), x.sku.astype(str)
+    own = x.group_key.astype("string").fillna("sku "+sku).astype(str) if "group_key" in x else sku
     ok = x.target.notna() & (x.units > 0)
-    t = (x.target*x.units).where(ok, 0.)
-    u = x.units.where(ok, 0.)
-    keys = [x.shop, x.day]
-    total = t.groupby(keys, observed=True).transform("sum")
-    units = u.groupby(keys, observed=True).transform("sum")
-    rest = units-u
-    return ((total-t)/rest.where(rest > 0)).astype(float)
+    def others(use):
+        t, u = (x.target*x.units).where(use, 0.), x.units.where(use, 0.)
+        def total(v, *keys):
+            return v.groupby(list(keys)).transform("sum")
+        rest = total(u, shop, x.day)-total(u, shop, x.day, own)
+        return ((total(t, shop, x.day)-total(t, shop, x.day, own))/rest.where(rest > 1e-9)).astype(float)
+    every = others(ok)
+    if cards is None:
+        return every
+    card = pd.Series([p in cards for p in zip(shop, sku)], index=x.index, dtype=bool)
+    clean = others(ok & card)
+    # Доля дней группы с фоном — только по строкам с продажами.
+    share = clean.notna().astype(float).where(ok).groupby([shop, own]).transform("mean")
+    return clean.where(share >= MIN_BACKGROUND, every)
 
 
 def sale_column(x, cfg):
@@ -261,8 +276,9 @@ def run(db, src, run_id, x, cols, today, cfg):
     end = pd.Timestamp(today)
     keep = chosen(x, src, cfg)
     hist = x[x.target.notna() & (x.day < end)].copy()
-    # Объяснение разрешает факты того же дня: старт партии по заказам известен в сам день старта.
-    for c in ("age", "before_action", "presale_days"):
+    # Объяснение разрешает факты того же дня: старт партии, цена, акция и состав покупателей.
+    for c in ("age", "before_action", "presale_days", "price", "delta", "ratio", "action_share", "multi",
+              "premium", "bank"):
         if c+"_same_day" in hist:
             hist[c] = hist[c+"_same_day"]
     mine = pd.Series([(str(s), str(k)) in keep for s, k in zip(hist.shop, hist.sku)], index=hist.index).to_numpy()

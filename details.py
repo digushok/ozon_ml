@@ -341,27 +341,34 @@ CONFIDENCE = {"high":"высокая","medium":"средняя","low":"низк�
 PLACES = {"product":"было у товара","model":"было у других товаров","none":"вне опыта модели"}
 
 
+def earn(row):
+    m = row.get("money") or {}
+    return number(m.get("then")),number(m.get("need"))
+
+
 def advised(w,db,run,shop,pick,place,sku_title,labels):
     """Раздел «Что сделать»: советы, «что если» по цене и другим рычагам, уроки партий."""
     import advice
+    import money
     db.executescript(ex.SCHEMA)
     cases = [dict(r) for r in db.execute("SELECT sku,type,effect,status FROM ml_events WHERE run_id=? AND shop=? AND window=3",
                                          (run,shop))]
-    r = advice.advise(db,run,shop,pick,ex.summary,ex.event_name,cases)
+    r = money.attach(db,run,shop,advice.advise(db,run,shop,pick,ex.summary,ex.event_name,cases))
     w.writerow([])
     w.writerow(["Что сделать: оценка связи по модели объяснения при неизменном фоне Озона, не прогноз и не причина"])
     w.writerow(["Раздел","Магазин","Товар","Действие","Рычаг","Скидка, %","Изменение, п. п.","Цена продавца, ₽",
-                "Цена покупателя, ₽","Где значение","Уверенность","Почему"])
+                "Цена покупателя, ₽","Где значение","Уверенность","Почему",
+                "Получите за шт., ₽","Нужно заказов, %"])
     for p in r["products"]:
         title = sku_title(p["sku"])
         w.writerow(["Что сделать: сейчас",place,title,"Без изменений · "+p["day"],"",number(p["pred"]),"",number(p["price"]),
-                    number(p["buyer"]),"","","Фон Озона "+number(p["background"])+" %"])
+                    number(p["buyer"]),"","","Фон Озона "+number(p["background"])+" %",number((p["money"] or {}).get("now")),""])
         for kind,c in [("Что сделать: совет",c) for c in p["recs"]]+[("Что сделать: гипотеза",c) for c in p["ideas"]]:
             w.writerow([kind,place,title,c["title"],r["lever_names"][c["lever"]],number(c["disc"]),
-                        number(c["delta"]),"",number(c.get("buyer")),PLACES[c["place"]],CONFIDENCE[c["confidence"]],c["why"]])
+                        number(c["delta"]),"",number(c.get("buyer")),PLACES[c["place"]],CONFIDENCE[c["confidence"]],c["why"],*earn(c)])
         for s in p["steps"]:
             w.writerow(["Что если: цена",place,title,"Цена × "+number(s["m"]),r["lever_names"]["price"],number(s["disc"]),
-                        number(s["delta"]),number(s["price"]),number(s["buyer"]),PLACES[s["place"]],"",""])
+                        number(s["delta"]),number(s["price"]),number(s["buyer"]),PLACES[s["place"]],"","",*earn(s)])
         for s in p["levers"]:
             what = "; ".join(labels.get(c,c)+": "+number(a)+" → "+number(b) for c,(a,b) in s["changes"].items())
             w.writerow(["Что если: рычаг",place,title,s["title"],r["lever_names"][s["lever"]],number(s["disc"]),
