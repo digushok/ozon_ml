@@ -7,6 +7,7 @@ import subprocess
 import sys
 import threading
 import time
+import traceback
 from contextlib import contextmanager, closing
 from datetime import datetime, timezone, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -40,6 +41,14 @@ def local():
 
 
 def init():
+    # WAL: пока расчёт пишет в ml.db одной большой транзакцией, страница и шкала читают базу без ожидания.
+    # Режим хранится в самой базе; прежние версии программы такую базу тоже открывают.
+    DATA.mkdir(parents=True, exist_ok=True)
+    try:
+        with closing(sqlite3.connect(DATA/"ml.db", timeout=20)) as db:
+            db.execute("PRAGMA journal_mode=WAL")
+    except sqlite3.Error as exc:
+        print("Журнал WAL не включён: "+str(exc),flush=True)
     with local() as db:
         db.executescript("""
         CREATE TABLE IF NOT EXISTS settings(id INTEGER PRIMARY KEY, value TEXT);
@@ -474,7 +483,36 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def answer(self, work):
+        """Любая ошибка — ответ с текстом, а не оборванное соединение: страница покажет его и повторит запрос."""
+        try:
+            return work()
+        except ConnectionError:
+            return          # вкладку закрыли, отвечать некому
+        except (ValueError,TypeError,KeyError,AttributeError) as exc:
+            if self.command=="POST":
+                code,text = 400,str(exc)
+            else:
+                traceback.print_exc()
+                code,text = 500,"Ошибка сервера: "+str(exc)
+        except sqlite3.OperationalError as exc:
+            traceback.print_exc()
+            code,text = 503,"База занята: "+str(exc) if "locked" in str(exc) else "Ошибка базы: "+str(exc)
+        except Exception as exc:
+            traceback.print_exc()
+            code,text = 500,"Ошибка сервера: "+str(exc)
+        try:
+            self.reply({"error":text},code)
+        except ConnectionError:
+            pass
+
     def do_GET(self):
+        self.answer(self.get)
+
+    def do_POST(self):
+        self.answer(self.post)
+
+    def get(self):
         path = self.path.split("?",1)[0]
         if path in FILES:
             name,mime = FILES[path]
@@ -491,73 +529,70 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(state(self.path.endswith("demo")))
         self.send_error(404)
 
-    def do_POST(self):
-        try:
-            if self.headers.get("X-Ozon-ML") != "1":
-                return self.send_error(403)
-            size = int(self.headers.get("Content-Length","0"))
-            if not 0<size<=262144:
-                raise ValueError("Неверный размер запроса")
-            data = json.loads(self.rfile.read(size))
-            if self.path=="/api/config":
-                path = Path(data["path"])
-                if not path.is_absolute() or path.suffix!=".db" or path.resolve()==(DATA/"ml.db").resolve():
-                    raise ValueError("Укажите полный путь к базе Статистики")
-                at = datetime.strptime(data["at"],"%H:%M").strftime("%H:%M")
-                fallback = datetime.strptime(data.get("fallback","12:00"),"%H:%M").strftime("%H:%M")
-                if fallback<at:
-                    raise ValueError("Запасной запуск должен быть не раньше основного")
-                days,gain = int(data["days"]),float(data["gain"])
-                if not 1<=days<=3650 or not 0<=gain<=100:
-                    raise ValueError("Проверьте пороги")
-                target = data.get("target","change")
-                if target not in ("level","change"):
-                    raise ValueError("Неизвестная цель")
-                from features import sale_days
-                sales = str(data.get("sales",DEFAULT["sales"]))[:500]
-                sale_days(sales,[2026])
-                batch_words = str(data.get("batch_words",DEFAULT["batch_words"]))[:500]
-                explain_skus = str(data.get("explain_skus",""))[:2000]
-                ads_skip = str(data.get("ads_skip",""))[:500]
-                sale_days(ads_skip,[2026])
-                ads_min_units = int(data.get("ads_min_units") or DEFAULT["ads_min_units"])
-                if not 1<=ads_min_units<=100:
-                    raise ValueError("Порог штук для рекламы — от 1 до 100")
-                price_hold = float(data.get("price_hold") or DEFAULT["price_hold"])
-                if not 0<=price_hold<=10:
-                    raise ValueError("Допуск «оплата сохранилась» — от 0 до 10%")
-                if any(not k.strip().isdigit() for k in explain_skus.replace(";",",").split(",") if k.strip()):
-                    raise ValueError("SKU через запятую, только цифры")
-                with config_lock(), local() as db:
-                    if db.execute("SELECT 1 FROM sqlite_master WHERE name='ml_predictions'").fetchone():
-                        db.execute("UPDATE ml_predictions SET preliminary=1")
-                        db.execute("UPDATE ml_metrics SET preliminary=1 WHERE run_id IN (SELECT run_id FROM ml_predictions)")
-                    db.execute("REPLACE INTO settings VALUES(1,?)",
-                               (json.dumps(dict(path=str(path),at=at,fallback=fallback,days=days,gain=gain,target=target,
-                                                sales=sales,batch_words=batch_words,explain_skus=explain_skus,
-                                                ads_skip=ads_skip,ads_min_units=ads_min_units,
-                                                price_hold=price_hold),ensure_ascii=False),))
-            elif self.path=="/api/explore":
-                return self.reply(explore(data))
-            elif self.path=="/api/research":
-                return self.reply(study(data))
-            elif self.path=="/api/ads":
-                return self.reply(ads(data))
-            elif self.path=="/api/price":
-                return self.reply(pricing(data))
-            elif self.path=="/api/advice":
-                return self.reply(advising(data))
-            elif self.path=="/api/explain":
-                return self.reply(explanation(data))
-            elif self.path=="/api/report":
-                return self.reply(download(data),mime="text/csv",name="ozon_ml_report.csv")
-            elif self.path=="/api/start":
-                start("demo" if data.get("demo") else "manual")
-            else:
-                return self.send_error(404)
-            self.reply({"ok":True})
-        except (ValueError,TypeError,KeyError,AttributeError) as exc:
-            self.reply({"error":str(exc)},400)
+    def post(self):
+        if self.headers.get("X-Ozon-ML") != "1":
+            return self.send_error(403)
+        size = int(self.headers.get("Content-Length","0"))
+        if not 0<size<=262144:
+            raise ValueError("Неверный размер запроса")
+        data = json.loads(self.rfile.read(size))
+        if self.path=="/api/config":
+            path = Path(data["path"])
+            if not path.is_absolute() or path.suffix!=".db" or path.resolve()==(DATA/"ml.db").resolve():
+                raise ValueError("Укажите полный путь к базе Статистики")
+            at = datetime.strptime(data["at"],"%H:%M").strftime("%H:%M")
+            fallback = datetime.strptime(data.get("fallback","12:00"),"%H:%M").strftime("%H:%M")
+            if fallback<at:
+                raise ValueError("Запасной запуск должен быть не раньше основного")
+            days,gain = int(data["days"]),float(data["gain"])
+            if not 1<=days<=3650 or not 0<=gain<=100:
+                raise ValueError("Проверьте пороги")
+            target = data.get("target","change")
+            if target not in ("level","change"):
+                raise ValueError("Неизвестная цель")
+            from features import sale_days
+            sales = str(data.get("sales",DEFAULT["sales"]))[:500]
+            sale_days(sales,[2026])
+            batch_words = str(data.get("batch_words",DEFAULT["batch_words"]))[:500]
+            explain_skus = str(data.get("explain_skus",""))[:2000]
+            ads_skip = str(data.get("ads_skip",""))[:500]
+            sale_days(ads_skip,[2026])
+            ads_min_units = int(data.get("ads_min_units") or DEFAULT["ads_min_units"])
+            if not 1<=ads_min_units<=100:
+                raise ValueError("Порог штук для рекламы — от 1 до 100")
+            price_hold = float(data.get("price_hold") or DEFAULT["price_hold"])
+            if not 0<=price_hold<=10:
+                raise ValueError("Допуск «оплата сохранилась» — от 0 до 10%")
+            if any(not k.strip().isdigit() for k in explain_skus.replace(";",",").split(",") if k.strip()):
+                raise ValueError("SKU через запятую, только цифры")
+            with config_lock(), local() as db:
+                if db.execute("SELECT 1 FROM sqlite_master WHERE name='ml_predictions'").fetchone():
+                    db.execute("UPDATE ml_predictions SET preliminary=1")
+                    db.execute("UPDATE ml_metrics SET preliminary=1 WHERE run_id IN (SELECT run_id FROM ml_predictions)")
+                db.execute("REPLACE INTO settings VALUES(1,?)",
+                           (json.dumps(dict(path=str(path),at=at,fallback=fallback,days=days,gain=gain,target=target,
+                                            sales=sales,batch_words=batch_words,explain_skus=explain_skus,
+                                            ads_skip=ads_skip,ads_min_units=ads_min_units,
+                                            price_hold=price_hold),ensure_ascii=False),))
+        elif self.path=="/api/explore":
+            return self.reply(explore(data))
+        elif self.path=="/api/research":
+            return self.reply(study(data))
+        elif self.path=="/api/ads":
+            return self.reply(ads(data))
+        elif self.path=="/api/price":
+            return self.reply(pricing(data))
+        elif self.path=="/api/advice":
+            return self.reply(advising(data))
+        elif self.path=="/api/explain":
+            return self.reply(explanation(data))
+        elif self.path=="/api/report":
+            return self.reply(download(data),mime="text/csv",name="ozon_ml_report.csv")
+        elif self.path=="/api/start":
+            start("demo" if data.get("demo") else "manual")
+        else:
+            return self.send_error(404)
+        self.reply({"ok":True})
 
 
 @contextmanager
