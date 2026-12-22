@@ -1,14 +1,16 @@
 <!doctype html><html lang="ru"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Аналитика Ozon</title><link rel="stylesheet" href="/style.css">
-<link rel="manifest" href="/manifest.webmanifest"><meta name="theme-color" content="#087960">
+<title>Аналитика Ozon</title><link rel="stylesheet" href="/style.css"><link rel="stylesheet" href="/strict.css">
+<link rel="manifest" href="/manifest.webmanifest"><meta name="theme-color" content="#ffffff">
 <link rel="icon" href="/icons/favicon.ico" sizes="any"><link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png">
 <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
 <meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Аналитика Ozon"><meta name="apple-mobile-web-app-status-bar-style" content="default"></head>
-<body><header><div class="wrap"><strong><b>↗</b> Аналитика Ozon</strong> <small id="version"></small>
-<nav><button id="install" class="primary" hidden>Установить</button><button class="on" data-tab="home">Скидка</button><button data-tab="log">Журнал</button><button data-tab="settings">Настройки</button></nav></div></header>
-<main class="wrap"><div class="row"><div><h1>Скидка Озона</h1><small id="status"></small></div>
+<body><header class="top"><div class="top-in">
+<div class="brand"><img src="/icons/icon-192.png" alt="" class="logo"><div><b>Аналитика Ozon</b><span>Скидка Озона <span id="version"></span></span></div></div>
+<nav class="tabs"><button class="on" data-tab="home">Скидка</button><button data-tab="log">Журнал</button><button data-tab="settings">Настройки</button></nav>
+<div class="shop"><button id="install" hidden>Установить</button><select aria-label="Магазин" id="shop" title="Магазин" hidden></select></div></div></header>
+<main class="wrap"><div class="runbar"><small id="status"></small>
 <div class="row"><button id="demo">Демо</button><button id="run" class="primary">Обучить сейчас</button></div></div>
 <div id="progress" class="pg" hidden role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-label="Ход расчёта">
 <div class="pg-h"><b id="pStage">Запуск расчёта</b><span></span><b id="pPct" class="pg-pct">0%</b></div>

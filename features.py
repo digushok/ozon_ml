@@ -86,15 +86,18 @@ def sale_flags(days, spec):
 
 KEY = ["shop", "sku"]
 DAY = KEY + ["day"]
-CATS = ["shop", "sku", "group_key", "category", "color_index_eod"]
+CATS = ["shop", "sku", "group_key", "category", "color_index_eod", "pricing_strategy"]
 MART = """idx_ozon_value_eod idx_external_value_eod color_index_eod ozon_actions stock_available stock_clusters
 ads_expense_cpc ads_expense_cpo drr_total position_category hits_view conv_tocart shop_review_avg local_index
-content_rating product_rating product_reviews product_reviews_new auto_action_enabled_eod""".split()
+content_rating product_rating product_reviews product_reviews_new auto_action_enabled_eod
+seller_actions_count_eod elastic_boost pricing_strategy""".split()
 # Читаются из витрины только для расчёта отношений, в модель не идут.
-MART_RAW = ["seller_price_eod","old_price_eod","min_price_eod"]
+# comp_wb_gap_median готовым не берём: в нём цена покупателя, то есть сама скидка. Считаем от цены продавца.
+MART_RAW = ["seller_price_eod","old_price_eod","min_price_eod","price_eod","comp_wb_median"]
 BASE = CATS + ["price", "delta", "ratio", "age", "since_first", "before_action", "presale_days",
                "action_days", "boost", "action_share", "multi", "weekday", "month_day", "cancel", "premium",
-               "bank", "lag", "recent", "curve_jump", "lag_gap", "old_ratio", "min_ratio"] + \
+               "bank", "lag", "recent", "curve_jump", "lag_gap", "old_ratio", "min_ratio",
+               "promo_ratio", "comp_wb_gap"] + \
        [x for x in MART if x not in CATS] + \
        ["comp_ozon_gap", "comp_external_gap", "comp_ozon_change", "comp_external_change"] + \
        ["shop_ads_1", "shop_ads_3", "shop_ads_7", "shop_ads_10", "shop_ads_14", "shop_ads_21", "shop_ads_sum10", "shop_gap_prev"]
@@ -220,12 +223,18 @@ def frame(db, today, forecast=False):
     # Сначала сдвиг внутри магазина и SKU, затем заполнение пропусков.
     # Строки будущих дат не дают новых наблюдений.
     past = ["cancel","premium","bank","price","action_share","multi"]
+    # Для «Объяснения»: те же величины за сам день. В прогноз (BASE) не входят.
+    for c in ("premium","bank","price","action_share","multi"):
+        x[c+"_same_day"] = x[c]
     keys = [x.shop,x.sku]
     shifted = x.groupby(KEY)[past].shift()
     x[past] = shifted.groupby(keys).ffill()
     prior = x.groupby(KEY).price.shift()
     x["delta"] = 100*(x.price/prior-1)
-    x["ratio"] = (x.price/x.first_price.where(x.first_price>0)).where(x.since_first.notna())
+    first_price = x.first_price.where(x.first_price>0)
+    x["ratio"] = (x.price/first_price).where(x.since_first.notna())
+    x["delta_same_day"] = 100*(x.price_same_day/x.price-1)
+    x["ratio_same_day"] = (x.price_same_day/first_price).where(x.since_first.notna())
     lag = x[DAY+["target"]].rename(columns={"target":"lag"})
     lag.day += pd.Timedelta(days=1)
     x = x.merge(lag, on=DAY, how="left")
@@ -251,6 +260,8 @@ def frame(db, today, forecast=False):
     seller = x.seller_price_eod.where(x.seller_price_eod>0)
     x["old_ratio"] = x.old_price_eod/seller
     x["min_ratio"] = x.min_price_eod/seller
+    x["promo_ratio"] = seller/x.price_eod.where(x.price_eod>0)
+    x["comp_wb_gap"] = 100*(seller/x.comp_wb_median.where(x.comp_wb_median>0)-1)
     # Расход магазина на рекламу 1, 3, 7, 10, 14, 21 день назад и за 10 дней — только прошлые дни (с 0.11.0).
     import shopads
     ads,_ = shopads.read(db,today)

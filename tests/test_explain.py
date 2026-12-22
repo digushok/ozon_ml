@@ -64,11 +64,27 @@ class ExplainTest(unittest.TestCase):
 
     def test_background_excludes_own(self):
         t = pd.Timestamp("2026-01-01")
-        x = pd.DataFrame(dict(shop=["A"]*3+["B"], day=[t]*4, target=[10., 20., 40., 5.], units=[1., 3., 1., 2.]))
+        x = pd.DataFrame(dict(shop=["A"]*3+["B"], sku=[1, 2, 3, 1], day=[t]*4, target=[10., 20., 40., 5.], units=[1., 3., 1., 2.]))
         bg = explain.background(x).tolist()
         self.assertAlmostEqual(bg[0], (60+40)/4)
         self.assertAlmostEqual(bg[2], (10+60)/4)
         self.assertTrue(pd.isna(bg[3]))
+
+    def test_background_without_batches_and_own_group(self):
+        """Фон — по товарам на карточке из других групп; без них — по другим группам; источник один на группу."""
+        days = pd.date_range("2026-01-01", periods=4)
+        def line(sku, grp, disc):
+            return [dict(shop="A", sku=sku, group_key=grp, day=d, target=v, units=1.) for d, v in zip(days, disc)]
+        x = pd.DataFrame(line(1, "камера", [10., 11, 12, 13])+line(2, None, [20., 21, 22, 23]) +
+                         line(3, "партия", [50., 55, 60, 65])+line(4, "партия", [52., 57, 62, 67]))
+        bg = explain.background(x, {("A", "1"), ("A", "2")}).to_numpy().reshape(4, 4)
+        self.assertEqual(bg[0].tolist(), [20, 21, 22, 23])        # камера видит только второй товар на карточке
+        self.assertEqual(bg[1].tolist(), [10, 11, 12, 13])
+        self.assertEqual(bg[2].tolist(), [15, 16, 17, 18])        # партия — без соседнего объёма
+        self.assertEqual(bg[3].tolist(), bg[2].tolist())
+        only = explain.background(x[x.sku != 2], {("A", "1")})
+        self.assertEqual(only[x.sku == 1].tolist(), [51, 56, 61, 66])   # других карточек нет — по партиям
+        self.assertEqual(only[x.sku == 3].tolist(), [10, 11, 12, 13])
 
     def test_forecast_inputs_unchanged(self):
         self.assertNotIn("background", self.cols)
@@ -151,7 +167,7 @@ class ExplainTest(unittest.TestCase):
         self.assertTrue(clean)
         # Эффект = изменение скидки товара минус изменение фона за те же дни, день события не берётся.
         x = self.x.copy()
-        x["background"] = explain.background(x)
+        x["background"] = explain.background(x, {(s, k) for s in ("Северный", "Южный") for k in ("201", "202", "203")})
         own = x[(x.shop == "Северный") & (x.sku == "202")].set_index("day")
         for c in clean[:5]:
             d = pd.Timestamp(c["day"])
