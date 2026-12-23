@@ -12,6 +12,7 @@ from contextlib import contextmanager, closing
 from datetime import datetime, timezone, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
 from version import VERSION
 
@@ -26,6 +27,7 @@ STOPPING = False
 INTERRUPTED = "Расчёт прерван при остановке сервера"
 MSK = timezone(timedelta(hours=3))
 STATUS = "Ожидание расписания"
+SETTINGS = time.time_ns()   # меняется при сохранении настроек: пометки «предварительно» могли стать другими
 
 
 def now():
@@ -462,14 +464,22 @@ def download(data):
     return text.encode("utf-8")
 
 
-def state(demo):
+def state(demo, have=""):
+    """Всё для страницы. have — метка результатов, которые у неё уже есть: пока идёт расчёт, она спрашивает ход
+    каждую секунду, и те же самые прогнозы, каталог и вклады заново не читаются и не передаются (same)."""
     with local() as db:
         cfg = config(db)
         runs = [dict(r) for r in db.execute("SELECT * FROM ml_runs ORDER BY id DESC LIMIT 50")]
         last = latest(db,demo,cfg)
         out = dict(config=cfg,version=VERSION,runs=runs,busy=LOCK.locked(),status=STATUS,
                    last=dict(last) if last else None,progress=live(db,cfg))
+        token = f"{last['id']}-{SETTINGS}" if last else ""
+        out["token"] = token
         if last:
+            out["stale"] = last["started"][:10]!=str(now().date())
+        if last and have==token:
+            out["same"] = True
+        elif last:
             from model import results
             import details
             out.update(results(db,last['id']))
@@ -477,7 +487,6 @@ def state(demo):
             m = out["metrics"]
             if last["warning"] or m["history"] < cfg["days"] or m["gain"] < cfg["gain"]:
                 m["preliminary"] = 1
-            out["stale"] = last["started"][:10]!=str(now().date())
         return out
 
 
@@ -553,8 +562,9 @@ class Handler(BaseHTTPRequestHandler):
             import adalerts
             with local() as db:
                 return self.reply(adalerts.load(adalerts.path_near(config(db)["path"])))
-        if self.path in ("/api/state","/api/demo"):
-            return self.reply(state(self.path.endswith("demo")))
+        if path in ("/api/state","/api/demo"):
+            have = parse_qs(urlsplit(self.path).query).get("have",[""])[0]
+            return self.reply(state(path.endswith("demo"),have))
         self.send_error(404)
 
     def post(self):
@@ -602,6 +612,8 @@ class Handler(BaseHTTPRequestHandler):
                                             sales=sales,batch_words=batch_words,explain_skus=explain_skus,
                                             ads_skip=ads_skip,ads_min_units=ads_min_units,
                                             price_hold=price_hold),ensure_ascii=False),))
+            global SETTINGS
+            SETTINGS = time.time_ns()
         elif self.path=="/api/explore":
             return self.reply(explore(data))
         elif self.path=="/api/research":
@@ -664,6 +676,8 @@ def serve():
 
 if __name__=="__main__":
     if len(sys.argv)>1:
+        if hasattr(os,"nice"):
+            os.nice(10)      # обучение уступает процессор «Поставкам» и «Статистике» на том же сервере
         worker(int(sys.argv[1]))
     else:
         serve()

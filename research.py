@@ -5,7 +5,6 @@ from functools import lru_cache
 import json
 import math
 import re
-from statistics import median
 
 from features import shop_names, sale_days
 
@@ -70,6 +69,13 @@ def iso(d):
     return date.fromordinal(d).isoformat()
 
 
+def median(seq):
+    """Как statistics.median, без её проверок: вызывается миллионы раз за расчёт."""
+    a = sorted(seq)
+    n = len(a)
+    return a[n//2] if n % 2 else (a[n//2-1]+a[n//2])/2
+
+
 def med(seq):
     a = [v for v in seq if v is not None]
     return median(a) if a else None
@@ -127,6 +133,11 @@ class Study:
 
     def valid(self, k, d):
         return d not in self.sales and d not in self.block[k] and d not in self.block[""]
+
+    def valid_range(self, k, first, last):
+        """Все дни от first до last включительно годятся для сравнения."""
+        days = range(first,last+1)
+        return self.sales.isdisjoint(days) and self.block[k].isdisjoint(days) and self.block[""].isdisjoint(days)
 
     def observe(self, k, d, values):
         self.data[k].setdefault(d, {}).update(values)
@@ -442,7 +453,7 @@ def measure(a, others):
     @lru_cache(60000)
     def change(k,d,t):
         # Окно до события не включает день действия.
-        if k not in active.get(t,()) or any(not a.valid(k,z) for z in range(d-3,t+1)):
+        if k not in active.get(t,()) or not a.valid_range(k,d-3,t):
             return None
         dates = [i for i in range(d-3,d) if k in active.get(i,())]
         if len(dates)<2:
@@ -488,7 +499,8 @@ def measure(a, others):
         return {k:v for k in sorted(active.get(t,())) if (v:=change(k,d,t)) is not None}
 
     def dirty(k,d,t):
-        return any(d-3<=z<=t and z!=d for z in changed[k])
+        days = changed[k]
+        return bool(days) and any(z in days for z in range(d-3,t+1) if z!=d)
 
     def jump(k,t):
         if k not in active.get(t,()):
@@ -582,7 +594,7 @@ def measure(a, others):
             counts = [0]*6
             for t,(quick,slow) in outcomes[k].items():
                 anchor = t-lag
-                if anchor not in a.spans[typ,k] or any(not a.valid(k,i) for i in range(anchor,t+1)):
+                if anchor not in a.spans[typ,k] or not a.valid_range(k,anchor,t):
                     continue
                 i = 0 if quick>=3 else 2 if slow>=3 else 4
                 counts[i+1] += 1
@@ -609,7 +621,7 @@ def reference(a):
             return None
         changes = []
         for k,series in a.data.items():
-            if k in a.batch or any(not a.valid(k,i) for i in range(d-3,t+1)):
+            if k in a.batch or not a.valid_range(k,d-3,t):
                 continue
             v = series.get(t,{}).get("disc")
             if v is None:

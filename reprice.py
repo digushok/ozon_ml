@@ -451,6 +451,7 @@ def build(lines, today, cards, batch_skus=(), sales=(), skip=(), hold=HOLD_PCT, 
         mine = cards.get(shop, set())
         cab = cabinet[cabinet.shop.astype(str) == shop] if cabinet is not None and len(cabinet) else None
         evs = events(g, end, hold=hold, cabinet=cab, sales=sales, skip=skip, stock=(stock or {}).get(shop))
+        by_sku = dict(list(g.groupby("sku")))      # один проход вместо отбора всех строк на каждый SKU
         paid = g[g.paid.notna() & (g.paid > 0) & ~g.cancelled]
         skus = {}
         for sku, p in paid.groupby("sku"):
@@ -460,8 +461,8 @@ def build(lines, today, cards, batch_skus=(), sales=(), skip=(), hold=HOLD_PCT, 
             buyer = wmedian(cur.paid, cur.q)
             sc = scenario(evs, sku, price, buyer, batch=sku in (batch_skus or {}).get(shop, set()))
             sc["events"] = [event_row(e, (names or {}).get(shop)) for e in evs if e["sku"] == sku]
-            sc["card_cmp"] = matched(g[g.sku == sku], "bank")
-            sc["inst_cmp"] = matched(g[g.sku == sku], "inst", keep=("sku", "day", "price", "premium", "bank"))
+            sc["card_cmp"] = matched(by_sku[sku], "bank")
+            sc["inst_cmp"] = matched(by_sku[sku], "inst", keep=("sku", "day", "price", "premium", "bank"))
             skus[sku] = sc
         cm = matched(g, "bank")
         im = matched(g, "inst", keep=("sku", "day", "price", "premium", "bank"))

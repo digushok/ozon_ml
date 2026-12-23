@@ -295,10 +295,10 @@ class Shop:
         if g is None:
             return dict(median=None, weighted=None, n=0, units=0.)
         m = np.ones(len(g["change"]), bool)
-        if len(skus):
-            m &= ~np.isin(g["sku"], list(skus))
-        if len(groups):
-            m &= ~np.isin(g["group"], list(groups))
+        for s in skus:                    # обычно один SKU и одна группа: сравнение быстрее np.isin
+            m &= g["sku"] != str(s)
+        for s in groups:
+            m &= g["group"] != str(s)
         if part == "cards":
             m &= g["card"]
         elif part == "batches":
@@ -697,6 +697,7 @@ def sku_check(shop, lags):
     f = shop.table(lags)
     ch = shop.ch.copy()
     own, base = shop.own, shop.own_base
+    own_v, base_v = own.to_numpy(float), base.to_numpy(float)
     tot, tb = shop.d.spend, shop.d.base
     res = []
     for k in range(WEEKS, 0, -1):
@@ -708,11 +709,14 @@ def sku_check(shop, lags):
         sh = pd.Timedelta(days=L)
         x = ch.copy()
         e = x.day-sh
-        x["own_r"] = [own.at[t, s]/base.at[t, s] if t in own.index and s in own and base.at[t, s] > 0 else np.nan
-                      for t, s in zip(e, x.sku)]
-        oth = [(tot.get(t, np.nan)-(own.at[t, s] if t in own.index and s in own else np.nan)) for t, s in zip(e, x.sku)]
-        ob = [(tb.get(t, np.nan)-(base.at[t, s] if t in own.index and s in own else np.nan)) for t, s in zip(e, x.sku)]
-        x["oth_r"] = np.array(oth, dtype=float)/np.where(np.array(ob, dtype=float) > 0, np.array(ob, dtype=float), np.nan)
+        # Свой расход и средний за 7 дней — сразу для всех строк; нет дня или SKU — неизвестно.
+        row, col = own.index.get_indexer(e), own.columns.get_indexer(x.sku)
+        known = (row >= 0) & (col >= 0)
+        mine, usual = np.full(len(x), np.nan), np.full(len(x), np.nan)
+        mine[known], usual[known] = own_v[row[known], col[known]], base_v[row[known], col[known]]
+        x["own_r"] = mine/np.where(usual > 0, usual, np.nan)
+        ob = tb.reindex(e).to_numpy(float)-usual
+        x["oth_r"] = (tot.reindex(e).to_numpy(float)-mine)/np.where(ob > 0, ob, np.nan)
         x = x.join(f[[c for c in f if c.startswith("A_")]], on="day")
         x["own_r"] = x.own_r.fillna(-1.)       # нет своей рекламы в базе — отдельное значение, не ноль расхода
         x["own_none"] = (x.own_r == -1.).astype(float)

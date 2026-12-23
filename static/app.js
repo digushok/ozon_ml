@@ -104,7 +104,9 @@ async function load(){
  clearTimeout(timer)
  const mine=++loads
  let d
- try{d=await api(demo?'demo':'state')}
+ // Результаты, которые уже на странице, сервер второй раз не шлёт (same) — только ход расчёта.
+ try{d=await api((demo?'demo':'state')+(data?.token?'?have='+encodeURIComponent(data.token):''))
+  if(d.same)d={...data,...d}}
  catch(e){
   if(mine!==loads)return
   $('error').textContent=e.message+'. Повторяю сам, расчёт на сервере от этого не останавливается.'
