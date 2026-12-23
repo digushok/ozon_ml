@@ -161,6 +161,18 @@ def process(db,src,run,today,cfg):
     reprice.run(db,src,run,today,cfg,cards,pairs-cards,titles)
     for table in ("ml_price","ml_price_sku"):
         explain.prune(db,run,table)
+    progress.stage("reaction","Реакция на цену: проверка на партиях",10)
+    import reaction
+    try:
+        reaction.run(db,src,run,today,cfg,details.shop_names(src),is_demo)
+    except Exception:
+        # Пробный раздел: сбой в нём не должен оставить без остального расчёта.
+        traceback.print_exc()
+        db.executescript(reaction.SCHEMA)
+        db.execute("DELETE FROM ml_reaction WHERE run_id=?",(run,))
+        db.execute("UPDATE ml_runs SET warning=coalesce(warning||' · ','')||? WHERE id=?",
+                   ("«Реакция на цену» не посчитана: "+str(sys.exc_info()[1])[:200],run))
+    explain.prune(db,run,"ml_reaction")
     import research
     progress.stage("research","Исследование скидки по действиям")
     research.run(db,src,run,x,today,cfg,cards,titles)
@@ -409,6 +421,16 @@ def pricing(data):
         return reprice.load(db,last["id"],shop,details.picked(db,last["id"],shop,groups,skus) or [])
 
 
+def reacting(data):
+    shop,_,_ = selection(data)
+    import reaction
+    with local() as db:
+        last = latest(db,bool(data.get("demo")))
+        if not last:
+            raise ValueError("Нет готового расчёта")
+        return reaction.load(db,last["id"],shop)
+
+
 def explore(data):
     shop,groups,skus = selection(data)
     import details
@@ -586,6 +608,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(study(data))
         elif self.path=="/api/ads":
             return self.reply(ads(data))
+        elif self.path=="/api/reaction":
+            return self.reply(reacting(data))
         elif self.path=="/api/price":
             return self.reply(pricing(data))
         elif self.path=="/api/advice":
