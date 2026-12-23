@@ -61,7 +61,7 @@ function report(d){
  $('result').innerHTML=(m.preliminary||demo||d.stale?'<div class="notice"><strong>Проверка прогноза · предварительно</strong><br>'+(demo?'Демо на вымышленных заказах. ':'')+(d.stale?'Расчёт устарел. ':'')+'Дней с продажами — '+m.history+', нужно '+d.config.days+'. Выигрыш — '+fmt(m.gain)+'%, нужно '+d.config.gain+'%.</div>':'')+
  '<p>Модель показывает связи, а не причины. Расчёт от '+esc(d.last.started.slice(0,10))+'.</p>'+
  '<article class="picker"><div class="row"><button id="pick" aria-expanded="false"></button>'+
- '<div class="switch modes" role="tablist"><button role="tab" data-mode="advice">Что сделать</button><button role="tab" data-mode="research">Исследование</button><button role="tab" data-mode="explain">Объяснение</button><button role="tab" data-mode="forecast">Прогноз</button><button role="tab" data-mode="ads">Реклама</button><button role="tab" data-mode="price">Цена → скидка</button></div></div>'+
+ '<div class="switch modes" role="tablist"><button role="tab" data-mode="advice">Что сделать</button><button role="tab" data-mode="research">Исследование</button><button role="tab" data-mode="explain">Объяснение</button><button role="tab" data-mode="forecast">Прогноз</button><button role="tab" data-mode="ads">Реклама</button><button role="tab" data-mode="price">Цена → скидка</button><button role="tab" data-mode="reaction">Реакция на цену</button></div></div>'+
  '<div id="panel" class="panel" hidden><input id="find" type="search" placeholder="Найти группу, SKU, артикул или название" aria-label="Поиск"><div id="list" class="list"></div><div class="row"><button id="clearSel">Сбросить выбор</button><button id="closeSel" class="primary">Готово</button></div></div>'+
  '<div id="chips" class="chips"></div></article>'+
  '<div id="forecastView"><div id="adsShort"></div><article><h2>Что важнее всего</h2><p><small id="scope"></small></p><div id="bars"></div></article><div id="details"></div>'+
@@ -71,7 +71,7 @@ function report(d){
  (m.no_lag!=null?'<p><small>Смещение модели '+signed(m.bias)+' п. п. Без «Скидки вчера» ошибка '+fmt(m.no_lag)+' п. п., без признаков уровня магазина — '+fmt(m.no_shop)+' п. п.'+(m.no_rating!=null?', без рейтинга магазина — '+fmt(m.no_rating)+' п. п.':'')+'</small></p>':'')+
  (m.mae_level!=null?'<p><small>Цель «скидка дня» — ошибка '+fmt(m.mae_level)+' п. п., цель «изменение за сутки» — '+fmt(m.mae_change)+' п. п. Цель меняется в настройках.</small></p>':'')+
  (d.segments?.length?'<details><summary>Точность по срезам</summary>'+table(['Срез','Штук','Модель','Как вчера','По дню партии','Смещение'],d.segments.map(g=>[esc(g.segment),fmt(g.units),fmt(g.mae),fmt(g.lag),fmt(g.curve),signed(g.bias)]))+'<small>Ошибка в п. п., меньше — лучше. Смещение: плюс — модель завышает скидку.</small></details>':'')+'<small>Меньше — лучше. Данные по дню партии есть для '+fmt(m.curve_coverage)+'% штук, за вчера — для '+fmt(m.lag_coverage)+'%. Для пропусков взята средняя скидка магазина за прошлые 28 дней, затем средняя по обучению.</small></article></div>'+
- '<div id="researchView" hidden></div><div id="explainView" hidden></div><div id="adviceView" hidden></div><div id="adsView" hidden></div><div id="priceView" hidden></div>'+
+ '<div id="researchView" hidden></div><div id="explainView" hidden></div><div id="adviceView" hidden></div><div id="adsView" hidden></div><div id="priceView" hidden></div><div id="reactionView" hidden></div>'+
  '<article><details id="fillBox"><summary><b>Заполненность признаков</b> <small id="fillSum"></small></summary><p><small>По выбранным товарам (или по всему магазину), доля дней с продажами, где значение есть. Пустой или не меняющийся признак модель оценить не может — его нужно чинить в «Статистике Ozon».</small></p><div id="fill"></div></details></article>'
  if(!demo && d.last.top10){
   const run=d.last
@@ -183,9 +183,9 @@ function setupSelection(d){
 }
 function showMode(){
  const ui=view()
- if(!['research','advice','explain','forecast','ads','price'].includes(ui.mode))ui.mode='advice'
+ if(!['research','advice','explain','forecast','ads','price','reaction'].includes(ui.mode))ui.mode='advice'
  $('researchView').hidden=ui.mode!=='research'
- $('forecastView').hidden=ui.mode!=='forecast';$('explainView').hidden=ui.mode!=='explain';$('adviceView').hidden=ui.mode!=='advice';$('adsView').hidden=ui.mode!=='ads';$('priceView').hidden=ui.mode!=='price'
+ $('forecastView').hidden=ui.mode!=='forecast';$('explainView').hidden=ui.mode!=='explain';$('adviceView').hidden=ui.mode!=='advice';$('adsView').hidden=ui.mode!=='ads';$('priceView').hidden=ui.mode!=='price';$('reactionView').hidden=ui.mode!=='reaction'
  document.querySelectorAll('.modes button').forEach(b=>{const on=b.dataset.mode===ui.mode;b.classList.toggle('on',on);b.setAttribute('aria-selected',on)})
 }
 const product=i=>[i.sku,i.offer_id,i.name].filter(Boolean).join(' · ')
@@ -263,6 +263,11 @@ async function refresh(){
    $('priceView').innerHTML='<article id="priceWait"></article>'
    const p=await pgWait($('priceWait'),'Считаю «Цена → скидка»',api('price',{demo,shop:ui.shop,groups:ui.groups,skus:ui.skus}),shopName(ui.shop))
    if(mine===token)renderPrice(p)
+  }
+  if(ui.mode==='reaction'){
+   $('reactionView').innerHTML='<article id="reactionWait"></article>'
+   const p=await pgWait($('reactionWait'),'Открываю «Реакция на цену»',api('reaction',{demo,shop:ui.shop,groups:[],skus:[]}),shopName(ui.shop))
+   if(mine===token)renderReaction(p)
   }
  }catch(e){if(mine===token){$('scope').textContent=e.message;if(ui.mode!=='forecast')$(ui.mode+'View').innerHTML='<article><p>'+esc(e.message)+'</p></article>'}}
 }
@@ -614,7 +619,7 @@ appState()
 if('serviceWorker' in navigator&&isSecureContext)navigator.serviceWorker.register('/sw.js').catch(()=>{})
 // Быстрые действия ярлыка приложения: ?mode=advice|explain|forecast — режим, ?tab=log — журнал.
 {const q=new URLSearchParams(location.search)
- if(['research','advice','explain','forecast','ads','price'].includes(q.get('mode'))){Object.assign(view(),{mode:q.get('mode'),v09:1});remember()}
+ if(['research','advice','explain','forecast','ads','price','reaction'].includes(q.get('mode'))){Object.assign(view(),{mode:q.get('mode'),v09:1});remember()}
  if(q.get('tab'))document.querySelector('nav button[data-tab="'+q.get('tab')+'"]')?.click()
  if(q.size)history.replaceState(null,'','/')}
 
@@ -709,6 +714,38 @@ function renderPrice(r){
   '<p><small>При прочих равных по магазину: с картой Ozon скидка выше в '+r.card_cmp.higher+' из '+r.card_cmp.cells+' сопоставлений (SKU, день, цена, Premium), медиана '+pps(r.card_cmp.median)+' п. п.; рассрочка (метка заказа) — '+r.inst_cmp.higher+' из '+r.inst_cmp.cells+(r.inst_seen?'':' — меток рассрочки в заказах нет')+'.</small></p></article>'+
   (r.skus.length?r.skus.map(scenarioCard).join(''):'<article><p>Выберите товар выше — появится сценарий «цена ±5%» с примерами и проверкой.</p>'+eventsTable(r.events||[],r.hold)+'</article>')+
   priceLevers(r)
+}
+
+// Проверка модели спроса на партиях: ошибка прогноза заказов против нынешней формулы «Цен» и «как вчера».
+function renderReaction(r){
+ const box=$('reactionView'),p0=v=>v==null?'—':Math.round(100*v)+'%',chg=v=>v==null?'—':(v>0?'+':'')+Math.round(v)+'%'
+ const days=v=>v==null?'—':(v>0?'+':'')+fmt(Math.round(v*10)/10)
+ if(!r.lines.length){box.innerHTML='<article><h2>Реакция на цену</h2><p>'+(r.none?'Для этого магазина проверки нет: она считается по партиям «микро» и «юсб» Discon и «сд» birshop. Если это они — запустите «Обучить сейчас» и проверьте названия в «Группах SKU» Статистики.':'Подходящих партий с заказами не нашлось. Проверьте названия в «Группах SKU» Статистики.')+'</p></article>';return}
+ const head={better:['ok','Модель точнее нынешней формулы'],no:['warn','Модель не точнее — оставляем нынешнюю формулу'],few:['warn','Проверок мало — вывод делать рано']}
+ const line=l=>{
+  const [cls,text]=head[l.verdict],t=l.total,m=l.model,e=l.example
+  return '<article><h2>'+esc(l.title)+'</h2><p><b class="'+cls+'">'+text+'</b></p>'+
+  (t?'<div class="cards">'+[['Ошибка модели',t.model],['Нынешняя формула',t.now],['Как вчера',t.same]].map(([n,v])=>'<div>'+n+'<br><strong>'+p0(v)+'</strong></div>').join('')+'</div>'+
+   '<p><small>Насколько прогноз заказов каждого объёма расходился с делом в первые сутки после смены цены. Около '+p0(t.noise)+' — неизбежная случайность, меньше не бывает. Модель была лучшей в '+t.wins+' из '+t.of+' партий.</small></p>':'')+
+  (e?'<h3>Если поднять цену одного объёма на 10%</h3>'+table(['Заказы','По модели','По нынешней формуле'],[['Этот объём',chg(e.model.own),chg(e.now.own)],['Остальные объёмы',chg(e.model.rest),chg(e.now.rest)],['Вся партия',chg(e.model.all),chg(e.now.all)]])+
+   '<p><small>Для объёма с четвертью заказов партии. Числа модели по всем партиям: переход между объёмами '+fmt(m.b)+' (от '+fmt(m.b_lo)+' до '+fmt(m.b_hi)+'), общий спрос '+fmt(m.eps)+' (от '+fmt(m.eps_lo)+' до '+fmt(m.eps_hi)+'); в формуле — '+fmt(r.now.b)+' и '+fmt(r.now.eps)+'. Чем шире границы, тем меньше им можно верить. Смен цены в расчёте — '+m.changes+'.</small></p>':'')+
+  (l.volumes.length?'<h3>Какой объём сильнее зависит от своей цены</h3>'+table(['Объём','Его заказы при +10% к цене','Смен цены',''],l.volumes.map(v=>['<b>'+esc(v.name)+'</b>',chg(v.own),fmt(v.changes),v.sure?(v.b>m.b?'сильнее других':'слабее других'):'<span class="muted">отличие не доказано</span>']))+
+   '<p><small>Если бы на объём приходилась четверть заказов партии. Чем меньше смен цены, тем ближе число к общему по линейке; объёмы, у которых цену меняли реже 4 раз, не показаны.'+(t?' Со своей реакцией объёмов ошибка модели '+p0(t.model)+', с одним числом на линейку — '+p0(t.line)+'.':'')+'</small></p>':'')+
+  '<h3>Проверка по партиям</h3>'+table(['Партия','Училась на','Окон','Модель','Формула','Как вчера','Конец партии, дн.'],l.tests.map(x=>[
+   '<b>'+esc(x.key)+'</b><br><small>с '+esc(x.start)+' · '+fmt(x.sold)+' шт.</small>',
+   x.learned.length?esc(x.learned.map(k=>k+(x.shares.includes(k)?' (пропорции)':'')).join(', ')):'—',fmt(x.windows),
+   ...(x.windows?[p0(x.model),p0(x.now),p0(x.same)]:['—','—','—']),
+   (x.finish?days(x.finish.model)+' / '+days(x.finish.now)+' / '+days(x.finish.same):'—')+(x.why?'<br><small>'+esc(x.why)+'</small>':'')]))+
+  '<p><small>Партию модель видит впервые: училась только на том, что было до её старта. «Окно» — время от смены цены (от 3%) до следующей, не дольше суток; в вывод идут партии от '+r.min_windows+' окон, нужно '+r.min_tests+' такие партии. «Конец партии» — когда продана половина, прогноз дня, в который продастся 80%: модель / формула / как вчера; плюс — на деле раньше, прочерк — не дошла или в середине распродажа.</small></p></article>'
+ }
+ const c=r.clusters,g=r.rating
+ box.innerHTML='<div class="notice">Пробная проверка. На «Цены» в «Поставках» она пока не влияет.</div>'+r.lines.map(line).join('')+
+  '<article><h2>Когда в кластере кончился товар</h2>'+(c&&c.keep!=null?'<p>Остаётся около <b>'+p0(c.keep)+'</b> обычных заказов этого кластера (от '+p0(c.lo)+' до '+p0(c.hi)+').</p>'+
+   table(['Кластер','Остаётся','Ждали, шт.','Было, шт.','Дней'],c.rows.map(x=>[esc(x.cluster),p0(x.keep),fmt(Math.round(x.expected)),fmt(x.fact),fmt(x.days)]))+
+   '<p><small>Только дни, когда есть снимок остатков; партии: '+esc(c.batches.join(', '))+'. Сравнение с обычной долей кластера в заказах того же объёма. В прогноз заказов пока не входит.</small></p>':
+   '<p>Пока мало дней, когда товар кончился в кластере, а в других ещё был. Снимков остатков — '+fmt(c?c.days:0)+' дн.</p>')+'</article>'+
+  '<article><h2>Когда упала оценка товара</h2><p>'+(g&&g.change!=null?'Доля товара в заказах партии изменилась на <b>'+chg(g.change)+'</b> (медиана, '+g.measured+' случаев).':'Оценить нельзя: падений оценки у этих партий — '+fmt(g?g.events:0)+', из них пригодных для сравнения — '+fmt(g?g.measured:0)+', нужно 8.')+'</p></article>'+
+  (r.missing.length?'<p><small>Нет заказов или группы: '+esc(r.missing.join(', '))+'.</small></p>':'')
 }
 
 function renderStudy(r){
