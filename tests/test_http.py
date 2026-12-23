@@ -60,6 +60,14 @@ class HttpTest(unittest.TestCase):
                     self.assertEqual(len(json.loads(demo["last"]["top10"])),10)
                     self.assertEqual(len(demo["predictions"]),44)
                     self.assertIsNone(json.loads(call("/api/state"))["last"])
+                    # Страница уже показала эти результаты — второй раз они не читаются и не шлются.
+                    light = json.loads(call("/api/demo?have="+demo["token"]))
+                    self.assertTrue(light["same"])
+                    self.assertNotIn("predictions",light)
+                    self.assertEqual({k:light[k] for k in ("last","stale","runs","token")},
+                                     {k:demo[k] for k in ("last","stale","runs","token")})
+                    call("/api/config",dict(app.DEFAULT,path=str(Path(tmp)/"ozon.db")))
+                    self.assertIn("predictions",json.loads(call("/api/demo?have="+demo["token"])))
                     grp = next(c["grp"] for c in demo["catalog"] if c["grp"])
                     sku = next(c["sku"] for c in demo["catalog"] if c["grp"]!=grp)
                     shop = demo["catalog"][0]["shop"]
