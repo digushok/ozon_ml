@@ -491,7 +491,7 @@ def state(demo, have=""):
 
 
 # Страница, приложение для установки (манифест, service worker) и иконки.
-FILES = {"/":("index.html","text/html"),"/style.css":("style.css","text/css"),"/strict.css":("strict.css","text/css"),
+FILES = {"/":("index.html","text/html"),"/style.css":("style.css","text/css"),"/strict.css":("strict.css","text/css"),"/duo.css":("duo.css","text/css"),"/duo.js":("duo.js","text/javascript"),
          "/app.js":("app.js","text/javascript"),"/adalerts.js":("adalerts.js","text/javascript"),"/sw.js":("sw.js","text/javascript"),
          "/manifest.webmanifest":("manifest.webmanifest","application/manifest+json"),
          "/favicon.ico":("icons/favicon.ico","image/x-icon"),
