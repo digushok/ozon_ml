@@ -38,6 +38,14 @@ class MoneyTest(unittest.TestCase):
         self.assertEqual((a["cost"], r[("Северный", "202")]["cost"]), (1500, None))
         self.assertTrue(90 < r[("Северный", "")]["share"] < 100)
 
+    def test_cost_by_supply_prices(self):
+        """Цены поставок из «Статистики» главнее вписанной там же себестоимости."""
+        with closing(sqlite3.connect(":memory:")) as src:
+            self.src.backup(src)
+            src.execute("CREATE TABLE dim_cost_lot (shop TEXT, sku INTEGER, cost REAL)")
+            src.execute("INSERT INTO dim_cost_lot VALUES ('Северный', 201, 1700)")
+            self.assertEqual(self.rows(src)[("Северный", "201")]["cost"], 1700)
+
     def test_returned_order_is_skipped(self):
         with closing(sqlite3.connect(":memory:")) as src:
             self.src.backup(src)

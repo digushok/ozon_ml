@@ -55,9 +55,9 @@ def economy(part):
 
 
 def costs(src):
-    """Себестоимость: вписанная вручную главнее указанной в кабинете."""
+    """Себестоимость: по ценам поставок (Статистика 2.20.0+), иначе вписанная вручную, иначе из кабинета."""
     out = {}
-    for table in ("dim_cost_cabinet", "dim_cost"):
+    for table in ("dim_cost_cabinet", "dim_cost", "dim_cost_lot"):
         try:
             for s, k, v in src.execute("SELECT shop,sku,cost FROM "+table+" WHERE cost>0"):
                 out[(str(s), str(k))] = float(v)
